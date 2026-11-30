@@ -207,6 +207,8 @@ textarea{min-height:76px;resize:vertical}
 .oc span{font-size:12px;color:var(--dim-2);margin-right:2px}
 .ob{font:inherit;font-size:13px;min-height:32px;padding:4px 12px;border:1px solid var(--line);border-radius:16px;background:transparent;color:var(--dim);cursor:pointer}
 .ob.on{border-color:var(--amber);color:var(--amber);background:var(--ember-dim)}
+/* Today rows are narrower (time column + tag), so the label takes its own line */
+.ev .oc span{flex-basis:100%}
 .cmp{display:grid;border:1px solid var(--line);border-radius:12px;background:var(--surface);overflow:hidden;font-size:14px;margin-bottom:6px}
 .cmp>div{padding:9px 12px;border-top:1px solid var(--line-soft);font-variant-numeric:tabular-nums}
 .cmp>.h{border-top:0;font-family:var(--mono);font-size:11px;color:var(--dim-2);text-transform:uppercase;letter-spacing:.06em}
@@ -242,7 +244,7 @@ textarea{min-height:76px;resize:vertical}
     <div id="reviewList"></div>
   </section>
 
-  <section>
+  <section id="feedWrap">
     <h2 id="feedHead">Today</h2>
     <div id="feed"></div>
   </section>
@@ -455,7 +457,7 @@ function renderFeed(){
     if(a.endedAt)evs.push({at:a.endedAt,tag:"att",t:"Attack ended",d:(a.scored?score(a).verdict:"")+(hours(a)?(a.scored?" · ":"")+hours(a).toFixed(1)+"h":"")});
   });
   live("signals").forEach(s=>evs.push({at:s.at,tag:"sig",t:"Warning signs",d:(s.kinds||[]).join(", ")}));
-  live("doses").forEach(d=>evs.push({at:d.at,tag:"med",t:d.drug,d:""}));
+  live("doses").forEach(d=>evs.push({at:d.at,tag:"med",t:d.drug,d:"",dose:d}));
   live("readings").forEach(r=>evs.push({at:r.at,tag:"",t:r.sys+"/"+r.dia,d:"pulse "+r.pulse+(r.orthostatic?" · dizzy on standing":"")+(r.note?" · "+r.note:"")}));
   const mine=evs.filter(e=>dayKey(e.at)===today).sort((x,y)=>y.at-x.at);
   const f=document.getElementById("feed");
@@ -466,7 +468,7 @@ function renderFeed(){
   f.outerHTML='<div class="feed" id="feed">'+mine.map(e=>
     '<div class="ev"><time>'+hhmm(e.at)+"</time>"+
     '<div class="ev-main"><div class="ev-t">'+esc(e.t)+"</div>"+
-    (e.d?'<div class="ev-d">'+esc(e.d)+"</div>":"")+"</div>"+
+    (e.d?'<div class="ev-d">'+esc(e.d)+"</div>":"")+(e.dose?ocHtml(e.dose):"")+"</div>"+
     (e.tag?'<span class="tag '+e.tag+'">'+(e.tag==="att"?"attack":e.tag==="sig"?"signal":"med")+"</span>":"")+
     "</div>").join("")+"</div>";
 }
@@ -729,6 +731,7 @@ const GAP_H={"Paracetamol":4,"Sumatriptan":2,"Naratriptan":2};
 let medTick=null;
 const OUT=[["yes","Helped"],["partly","Partly"],["no","No"]];
 const OUTWORD={yes:"helped",partly:"partly helped",no:"no help"};
+function ocHtml(d){return '<div class="oc"><span>Did it help?</span>'+OUT.map(o=>'<button type="button" class="ob'+(d.helped===o[0]?" on":"")+'" data-o="'+o[0]+'" data-id="'+d.id+'">'+o[1]+"</button>").join("")+"</div>"}
 function doseLabel(d){return hhmm(d.at)+" "+d.drug+(d.helped?" ("+OUTWORD[d.helped]+")":"")}
 function setOutcome(id,k){
   const d=S.doses[id];if(!d||d.helped===k)return;
@@ -762,7 +765,7 @@ function medListHtml(ds){
   return ds.map(d=>{
     const t=timerCell(d,now);
     return '<div class="dl-row"><div><div class="dl-n">'+esc(d.drug)+'</div><div class="dl-s">taken '+hhmm(d.at)+"</div>"+
-      '<div class="oc"><span>Did it help?</span>'+OUT.map(o=>'<button type="button" class="ob'+(d.helped===o[0]?" on":"")+'" data-o="'+o[0]+'" data-id="'+d.id+'">'+o[1]+"</button>").join("")+"</div></div>"+
+      ocHtml(d)+"</div>"+
       '<div class="dl-t '+t.cls+'" data-tm="'+d.id+'">'+t.html+"</div></div>";
   }).join("");
 }
@@ -1096,6 +1099,8 @@ function wireReadout(rs,t0,t1){
 
 document.getElementById("btnSignal").onclick=signalSheet;
 document.getElementById("btnMed").onclick=medSheet;
+// #feed is replaced on every render, so listen on its section
+document.getElementById("feedWrap").onclick=e=>{const b=e.target.closest(".ob");if(b)setOutcome(b.dataset.id,b.dataset.o)};
 document.getElementById("btnBp").onclick=bpSheet;
 document.getElementById("btnHistory").onclick=historySheet;
 document.getElementById("btnChart").onclick=chartSheet;
