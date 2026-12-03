@@ -41,7 +41,9 @@ re-run `setup()` on a live Sheet to add columns — `sheet()` clears the Log.
 
 `postdrome` records the drained, hungover stretch once the pain has gone, and
 reuses columns the same way: Attack ID, **Started** = when the attack ended,
-**Type** = `none` / `mild` / `heavy`, **Signs** = what, joined with " / ",
+**Type** = `none` / `mild` / `heavy`, or `unknown` for Can't remember (it
+stops the asking and Patterns leaves it out; on a Still going card it keeps
+the severity and only blanks the length), **Signs** = what, joined with " / ",
 **Note** = how long (`few hours` / `rest of day` / `next day` / `2+ days` /
 `still going`). The length bands follow sleep, not hours, because that is how
 it is felt. One answer per attack; the latest wins. It often starts the same

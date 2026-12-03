@@ -124,6 +124,7 @@ button.stat:active{background:var(--line-soft)}
 .card-h em{font-family:var(--mono);font-style:normal;font-size:12px;color:var(--dim-2)}
 .lnk{font-size:14px;font-weight:500;color:var(--amber);text-decoration:underline;
   text-underline-offset:3px;padding:2px 0}
+.lnk.quiet{color:var(--dim)}
 .verdict{font-family:var(--mono);font-size:11px;letter-spacing:.06em;text-transform:uppercase;
   padding:3px 7px;border-radius:4px;background:var(--surface-2);color:var(--dim)}
 .verdict.mig{background:var(--ember-dim);color:var(--ember)}
@@ -518,11 +519,14 @@ function renderPost(){
     "<em>ended "+(dayKey(a.endedAt)!==dayKey(a.startedAt)?dmy(a.endedAt)+" ":"")+hhmm(a.endedAt)+"</em></div>"+
     (a.post
       ?'<div class="ev-d">Still going when you answered at '+hhmm(a.post.at)+". Has it lifted?</div>"+
-        '<div style="margin-top:8px"><button class="lnk" data-post="'+a.id+'">Update it</button></div>'
+        '<div style="margin-top:8px"><button class="lnk" data-post="'+a.id+'">Update it</button>'+forgotBtn(a,18)+"</div>"
       :'<div class="ev-d">Any drained, hungover feeling since the pain went?</div>'+
-        '<div class="oc">'+PD_SEV.map(s=>'<button type="button" class="ob" data-pq="'+a.id+'" data-sev="'+s[0]+'">'+s[1]+"</button>").join("")+"</div>")+
+        '<div class="oc">'+PD_SEV.map(s=>'<button type="button" class="ob" data-pq="'+a.id+'" data-sev="'+s[0]+'">'+s[1]+"</button>").join("")+"</div>"+
+        '<div style="margin-top:10px">'+forgotBtn(a,0)+"</div>")+
     "</div>").join("");
 }
+// dimmer than the real answers, so it is the way out rather than the easy option
+function forgotBtn(a,gap){return '<button type="button" class="lnk quiet" data-pq="'+a.id+'" data-sev="unknown"'+(gap?' style="margin-left:'+gap+'px"':"")+">Can't remember</button>"}
 
 function renderStats(){
   const w=windows();
@@ -657,7 +661,7 @@ function medsWorkedHtml(){
 }
 
 function postHtml(all){
-  const closed=all.filter(a=>a.endedAt),ans=closed.filter(a=>a.post);
+  const closed=all.filter(a=>a.endedAt),ans=closed.filter(a=>a.post&&a.post.sev!=="unknown");
   const head='<div class="ptitle">After the attack</div>';
   if(!ans.length)return head+'<p class="pnote">Nothing answered yet. Each attack asks a few hours after it ends.</p>';
   const trip=a=>attackExtras(a).doses.some(d=>CLASS[d.drug]==="triptan");
@@ -668,7 +672,7 @@ function postHtml(all){
     ...PD_LEN.filter(x=>x[0]!=="still going").map(x=>[x[1],len(x[0])])];
   return head+'<p class="pnote">'+ans.length+" of "+closed.length+" closed attacks answered. Triptan means one was logged during the attack. "+
     "Triptans tend to go on the worse attacks, so a gap between the columns may be down to the attack, not the drug. "+
-    "Answers left at Still going are not in the length rows.</p>"+
+    "Answers left at Still going are not in the length rows, and Can't remember is not counted at all.</p>"+
     '<div class="cmp" style="grid-template-columns:1.4fr 1fr 1fr"><div class="h"></div><div class="h">Triptan</div><div class="h">No triptan</div>'+
     R.map(r=>'<div class="r">'+r[0]+"</div><div>"+r[1](G[0])+"</div><div>"+r[1](G[1])+"</div>").join("")+"</div>";
 }
@@ -899,6 +903,7 @@ const pdWord=(list,k)=>{const x=list.find(p=>p[0]===k);return x?x[1]:k};
 function postLabel(p){
   if(!p)return"Not answered";
   if(p.sev==="none")return"None";
+  if(p.sev==="unknown")return"Can't remember";
   const bits=[pdWord(PD_SEV,p.sev)];
   if(p.signs&&p.signs.length)bits.push(p.signs.join(", ").toLowerCase());
   if(p.len)bits.push(pdWord(PD_LEN,p.len).toLowerCase());
@@ -950,10 +955,16 @@ function postSheet(id,pre){
     shut();toast(s==="none"?"Saved: no postdrome":"Saved");
   };
 }
-// None on the card is one tap; Mild or Wiped out opens the sheet for the detail
+// None on the card is one tap; Mild or Wiped out opens the sheet for the detail.
+// Can't remember is saved as a fact too, so it syncs and every device stops asking.
 function quickPost(id,sev){
   const a=S.attacks[id];if(!a)return;
   if(sev==="none"){savePost(a,"none",[],"");toast("Saved: no postdrome. Change it in All attacks.")}
+  else if(sev==="unknown"){
+    // after Still going only the length is forgotten, so keep what was already said
+    if(a.post&&a.post.len==="still going"){savePost(a,a.post.sev,a.post.signs||[],"");toast("Saved without a length")}
+    else{savePost(a,"unknown",[],"");toast("Saved as can't remember. It won't ask again.")}
+  }
   else postSheet(id,sev);
 }
 
