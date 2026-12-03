@@ -30,7 +30,7 @@ chart palette is the one exception, and uses validated non-blue slots.
 
 An append-only event log. One row per thing that happened, never edited.
 Event types: `attack start`, `attack end`, `attack ended, not yet scored`,
-`signal`, `dose`, `dose outcome`, `reading`.
+`signal`, `dose`, `dose outcome`, `postdrome`, `reading`.
 
 `dose outcome` records whether a dose helped. It reuses existing columns on
 purpose, so it needs no change to `Code.gs` and no redeploy: Drug, Drug class,
@@ -38,6 +38,17 @@ Attack ID, **Started** = the timestamp of the dose it refers to, and **Note** =
 `yes` / `partly` / `no`. The app matches it to the dose by drug and time
 (within 2s, as Sheets can round milliseconds); the latest row wins. Never
 re-run `setup()` on a live Sheet to add columns — `sheet()` clears the Log.
+
+`postdrome` records the drained day after an attack, and reuses columns the
+same way: Attack ID, **Started** = when the attack ended, **Type** = `none` /
+`mild` / `heavy`, **Signs** = what, joined with " / ", **Note** = how long
+(`under 12h` / `about a day` / `2+ days` / `still going`). One answer per
+attack; the latest wins. It is asked 24h after the attack ends, not at
+close-out, for the same reason the symptoms are: it hasn't happened yet then.
+"Still going" asks again 12h later, and it stops asking 7 days after the end.
+`none` is recorded explicitly, because the triptan comparison on Patterns needs
+the attacks without one too. The attack itself still ends when the pain ends,
+so the postdrome never stretches the hours POUND scores.
 
 Re-scoring an attack appends a *second* `attack end` row for the same
 `Attack ID`. That is deliberate — a correction is a fact too — and the

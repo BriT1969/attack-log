@@ -244,6 +244,11 @@ textarea{min-height:76px;resize:vertical}
     <div id="reviewList"></div>
   </section>
 
+  <section id="postWrap" hidden>
+    <h2>The day after</h2>
+    <div id="postList"></div>
+  </section>
+
   <section id="feedWrap">
     <h2 id="feedHead">Today</h2>
     <div id="feed"></div>
@@ -275,6 +280,14 @@ const SIGNS=["Yawning","Unusual tiredness","Neck / shoulder","Food craving","Moo
 const SIDES=["Right","Left","Both","Back of head"];
 const SYMPTOMS=[["throbbing","Throbbing"],["oneSided","One-sided"],["nausea","Nausea or sickness"],["lightSound","Light or sound hurt"],["stopped","Stopped what I was doing"],["worseMove","Worse on movement"]];
 const AUTO=[["eye","Watery or red eye"],["nose","Blocked or running nose"],["lid","Drooping or puffy lid"]];
+// Postdrome: the drained day after. Asked a day after the attack ends, not at
+// close-out, for the same reason the symptoms are: it hasn't happened yet then.
+// Labels must not contain " / ", which is the separator in the Signs column.
+const PD_SEV=[["none","None"],["mild","Mild"],["heavy","Wiped out"]];
+const PD_SIGNS=["Tired or drained","Foggy or slow","Neck or shoulder","Low mood","Still light-sensitive","Head feels bruised","Other"];
+const PD_LEN=[["under 12h","Under half a day"],["about a day","About a day"],["2+ days","Two days or more"],["still going","Still going"]];
+// first ask, re-ask after "still going", stop asking (ms after the attack ends)
+const PD_ASK=24*36e5,PD_AGAIN=12*36e5,PD_STOP=7*864e5;
 const KEY="attacklog.v1";
 const CFG="attacklog.cfg";
 const COLLS=["attacks","signals","doses","readings"];
@@ -332,7 +345,7 @@ const Y=v=>String(v||"").trim()==="Y";
 const T=v=>v?Date.parse(v):null;
 function rebuild(rows){
   const N={attacks:{},signals:{},doses:{},readings:{}};
-  const outs=[];
+  const outs=[],posts=[];
   rows.forEach((r,i)=>{
     const at=T(r[C.ts]); if(!at)return;
     const ev=String(r[C.event]||"");
@@ -359,6 +372,9 @@ function rebuild(rows){
       N.doses["d"+i]={id:"d"+i,at:at,drug:r[C.drug]||"",attackId:r[C.attackId]||null};
     }else if(ev==="dose outcome"){
       outs.push({started:T(r[C.started]),drug:r[C.drug]||"",v:String(r[C.note]||"")});
+    }else if(ev==="postdrome"){
+      posts.push({id:String(r[C.attackId]||""),at:at,sev:String(r[C.type]||""),
+        signs:String(r[C.signs]||"").split(" / ").filter(Boolean),len:String(r[C.note]||"")});
     }else if(ev==="reading"){
       N.readings["r"+i]={id:"r"+i,at:at,sys:+r[C.sys]||0,dia:+r[C.dia]||0,
         pulse:+r[C.pulse]||null,orthostatic:Y(r[C.dizzy]),note:r[C.note]||""};
@@ -372,6 +388,11 @@ function rebuild(rows){
   const applyOut=o=>{const d=Object.values(N.doses).find(x=>x.drug===o.drug&&o.started&&Math.abs(x.at-o.started)<2000);if(d)d.helped=o.v};
   outs.forEach(applyOut);
   outbox.filter(e=>e.event==="dose outcome").forEach(e=>applyOut({started:e.started,drug:e.drug,v:e.note}));
+  // a postdrome answer points at its attack by id; the latest wins, outbox included
+  const applyPost=p=>{const a=N.attacks[p.id];if(a)a.post={at:p.at,sev:p.sev,signs:p.signs,len:p.len}};
+  posts.forEach(applyPost);
+  outbox.filter(e=>e.event==="postdrome").forEach(e=>applyPost({id:String(e.attackId||""),at:e.at,sev:e.type||"",
+    signs:String(e.signs||"").split(" / ").filter(Boolean),len:e.note||""}));
   S=N;saveLocal();
 }
 async function pullAll(){
@@ -446,7 +467,7 @@ function render(){
     btn.textContent="Attack starting";btn.className="big";btn.onclick=startAttack;
     if(tick){clearInterval(tick);tick=null}
   }
-  renderFeed();renderReview();renderStats();
+  renderFeed();renderReview();renderPost();renderStats();
 }
 
 function renderFeed(){
@@ -455,6 +476,7 @@ function renderFeed(){
   live("attacks").forEach(a=>{
     evs.push({at:a.startedAt,tag:"att",t:"Attack started",d:a.note||""});
     if(a.endedAt)evs.push({at:a.endedAt,tag:"att",t:"Attack ended",d:(a.scored?score(a).verdict:"")+(hours(a)?(a.scored?" · ":"")+hours(a).toFixed(1)+"h":"")});
+    if(a.post)evs.push({at:a.post.at,tag:"post",t:"After the attack of "+dmy(a.startedAt)+", "+hhmm(a.startedAt),d:postLabel(a.post)});
   });
   live("signals").forEach(s=>evs.push({at:s.at,tag:"sig",t:"Warning signs",d:(s.kinds||[]).join(", ")}));
   live("doses").forEach(d=>evs.push({at:d.at,tag:"med",t:d.drug,d:"",dose:d}));
@@ -469,7 +491,7 @@ function renderFeed(){
     '<div class="ev"><time>'+hhmm(e.at)+"</time>"+
     '<div class="ev-main"><div class="ev-t">'+esc(e.t)+"</div>"+
     (e.d?'<div class="ev-d">'+esc(e.d)+"</div>":"")+(e.dose?ocHtml(e.dose):"")+"</div>"+
-    (e.tag?'<span class="tag '+e.tag+'">'+(e.tag==="att"?"attack":e.tag==="sig"?"signal":"med")+"</span>":"")+
+    (e.tag?'<span class="tag '+e.tag+'">'+({att:"attack",sig:"signal",med:"med",post:"after"}[e.tag])+"</span>":"")+
     "</div>").join("")+"</div>";
 }
 
@@ -481,6 +503,22 @@ function renderReview(){
     "<em>"+(hours(a)||0).toFixed(1)+"h</em></div>"+
     '<button class="lnk" data-score="'+a.id+'">Score it</button></div>').join("");
   document.querySelectorAll("[data-score]").forEach(b=>b.onclick=()=>scoreSheet(b.dataset.score));
+}
+
+// hidden while an attack is running: that is not the moment to ask about the last one
+function renderPost(){
+  const now=Date.now();
+  const due=openAttack()?[]:live("attacks").filter(a=>postDue(a,now)).sort((x,y)=>y.endedAt-x.endedAt);
+  document.getElementById("postWrap").hidden=!due.length;
+  document.getElementById("postList").innerHTML=due.map(a=>
+    '<div class="card"><div class="card-h"><b>'+dmy(a.startedAt)+", "+hhmm(a.startedAt)+"</b>"+
+    "<em>ended "+(dayKey(a.endedAt)!==dayKey(a.startedAt)?dmy(a.endedAt)+" ":"")+hhmm(a.endedAt)+"</em></div>"+
+    (a.post
+      ?'<div class="ev-d">Still going when you answered at '+hhmm(a.post.at)+". Has it lifted?</div>"+
+        '<div style="margin-top:8px"><button class="lnk" data-post="'+a.id+'">Update it</button></div>'
+      :'<div class="ev-d">Any drained, hungover feeling once the pain had gone?</div>'+
+        '<div class="oc">'+PD_SEV.map(s=>'<button type="button" class="ob" data-pq="'+a.id+'" data-sev="'+s[0]+'">'+s[1]+"</button>").join("")+"</div>")+
+    "</div>").join("");
 }
 
 function renderStats(){
@@ -514,7 +552,8 @@ function detailSheet(k){
       const sub=hhmm(a.startedAt)+(a.endedAt?" to "+hhmm(a.endedAt)+" · "+h.toFixed(1)+"h":" · still running");
       const x=attackExtras(a);
       const extra="<br>Meds: "+(x.doses.length?esc(x.doses.map(doseLabel).join(" · ")):"none logged")+
-        "<br>BP: "+(x.bp.length?esc(x.bp.map(r=>hhmm(r.at)+" "+r.sys+"/"+r.dia+(r.pulse?" p"+r.pulse:"")).join(" · ")):"none logged");
+        "<br>BP: "+(x.bp.length?esc(x.bp.map(r=>hhmm(r.at)+" "+r.sys+"/"+r.dia+(r.pulse?" p"+r.pulse:"")).join(" · ")):"none logged")+
+        (a.endedAt?"<br>After: "+esc(postLabel(a.post)):"");
       return row(dmy(a.startedAt),esc(sub+(a.note?" · "+a.note:""))+extra,a.scored?esc(score(a).verdict.replace(" likely","")):"not scored",a.scored?"":"wait");
     }).join("");
   }else if(k==="signals"){
@@ -614,6 +653,23 @@ function medsWorkedHtml(){
     names.map(n=>{const o=by[n];return '<div class="r">'+esc(n)+"</div><div>"+o.yes+"</div><div>"+o.partly+"</div><div>"+o.no+"</div><div>"+o.none+"</div>"}).join("")+"</div>";
 }
 
+function postHtml(all){
+  const closed=all.filter(a=>a.endedAt),ans=closed.filter(a=>a.post);
+  const head='<div class="ptitle">The day after</div>';
+  if(!ans.length)return head+'<p class="pnote">Nothing answered yet. Each attack asks about it a day after it ends.</p>';
+  const trip=a=>attackExtras(a).doses.some(d=>CLASS[d.drug]==="triptan");
+  const G=[ans.filter(trip),ans.filter(a=>!trip(a))];
+  const n=(g,fn)=>g.filter(fn).length+"/"+g.length;
+  const sev=k=>g=>n(g,a=>a.post.sev===k),len=k=>g=>n(g,a=>a.post.len===k);
+  const R=[["Answered",g=>String(g.length)],["None",sev("none")],["Mild",sev("mild")],["Wiped out",sev("heavy")],
+    ["Under half a day",len("under 12h")],["About a day",len("about a day")],["Two days or more",len("2+ days")]];
+  return head+'<p class="pnote">'+ans.length+" of "+closed.length+" closed attacks answered. Triptan means one was logged during the attack. "+
+    "Triptans tend to go on the worse attacks, so a gap between the columns may be down to the attack, not the drug. "+
+    "Answers left at Still going are not in the length rows.</p>"+
+    '<div class="cmp" style="grid-template-columns:1.4fr 1fr 1fr"><div class="h"></div><div class="h">Triptan</div><div class="h">No triptan</div>'+
+    R.map(r=>'<div class="r">'+r[0]+"</div><div>"+r[1](G[0])+"</div><div>"+r[1](G[1])+"</div>").join("")+"</div>";
+}
+
 function patternsSheet(){
   const all=live("attacks").sort((x,y)=>x.startedAt-y.startedAt);
   const closed=all.filter(a=>a.endedAt&&a.endedAt>a.startedAt);
@@ -664,7 +720,7 @@ function patternsSheet(){
     '<div class="ptitle">How long they last</div><p class="pnote">Hours.</p>'+hist(dc,B.map(b=>b[2]))+
     '<div class="field" style="margin-top:14px"><label for="bedt">Usual bedtime (optional)</label>'+
       '<input type="time" id="bedt" value="'+esc(bed)+'"></div>'+bedHtml+
-    nightDayHtml(all)+medsWorkedHtml()+
+    nightDayHtml(all)+medsWorkedHtml()+postHtml(all)+
     '<div class="ptitle">Clusters</div>'+
     '<p class="pnote">Attack days less than 4 days apart are grouped into one cluster. '+cl.length+" cluster"+(cl.length===1?"":"s")+
       (gaps.length?", median gap between them "+Math.round(median(gaps))+" days":"")+
@@ -835,6 +891,69 @@ function closeSheet(id){
     shut();toast("Attack closed. It's in Needs scoring.")};
   document.getElementById("go").onclick=()=>{a.endedAt=end;saveScore(a)};
 }
+/* ---------- postdrome: one answer per attack, the latest wins ---------- */
+const pdWord=(list,k)=>{const x=list.find(p=>p[0]===k);return x?x[1]:k};
+function postLabel(p){
+  if(!p)return"Not answered";
+  if(p.sev==="none")return"None";
+  const bits=[pdWord(PD_SEV,p.sev)];
+  if(p.signs&&p.signs.length)bits.push(p.signs.join(", ").toLowerCase());
+  if(p.len)bits.push(pdWord(PD_LEN,p.len).toLowerCase());
+  return bits.join(" · ");
+}
+function postDue(a,now){
+  if(!a.endedAt)return false;
+  const since=now-a.endedAt;
+  if(since<PD_ASK||since>PD_STOP)return false;
+  return !a.post||(a.post.len==="still going"&&now-a.post.at>=PD_AGAIN);
+}
+// reuses existing Log columns, so no Code.gs change: Type = how bad,
+// Signs = what, Note = how long, Started = when the attack ended
+function savePost(a,sev,signs,len){
+  if(sev==="none"){signs=[];len=""}
+  a.post={at:Date.now(),sev:sev,signs:signs,len:len};
+  put("attacks",a);
+  emit({event:"postdrome",at:a.post.at,attackId:a.id,started:a.endedAt,type:sev,signs:signs.join(" / "),note:len},null);
+}
+// None hides the detail. Registered after the sheet's chip handler, so the chip
+// has already toggled when this runs: no timer, so a quick next tap can't miss.
+function pdMoreSync(){const m=document.getElementById("pdMore");if(m)m.hidden=one("pdsev")===pdWord(PD_SEV,"none")}
+sheet.addEventListener("click",e=>{if(e.target.closest('[data-chips="pdsev"]'))pdMoreSync()});
+function press(name,vals){sheet.querySelectorAll('[data-chips="'+name+'"] .chip').forEach(c=>{if(vals.includes(c.dataset.v))c.setAttribute("aria-pressed","true")})}
+function postSheet(id,pre){
+  const a=S.attacks[id];if(!a||!a.endedAt)return;
+  const p=a.post||{},sev=pre||p.sev;
+  openSheet('<div class="sheet-h"><h3>The day after</h3><button class="lnk" id="x">Close</button></div>'+
+    '<p class="sheet-note">After the attack on '+dmy(a.startedAt)+", "+hhmm(a.startedAt)+", which ended "+
+      (dayKey(a.endedAt)!==dayKey(a.startedAt)?dmy(a.endedAt)+" ":"")+hhmm(a.endedAt)+
+      ". Not the headache: the drained, hungover feeling once the pain had gone.</p>"+
+    '<div class="field"><label>How bad</label>'+chipRow("pdsev",PD_SEV.map(x=>x[1]),false)+"</div>"+
+    '<div id="pdMore">'+
+      '<div class="field"><label>At any point after it</label>'+chipRow("pdsigns",PD_SIGNS,true)+"</div>"+
+      '<div class="field"><label>How long it lasted</label>'+chipRow("pdlen",PD_LEN.map(x=>x[1]),false)+"</div>"+
+    "</div>"+
+    '<div class="actions"><button class="big" id="go">Save</button></div>');
+  if(sev)press("pdsev",[pdWord(PD_SEV,sev)]);
+  press("pdsigns",p.signs||[]);
+  if(p.len)press("pdlen",[pdWord(PD_LEN,p.len)]);
+  pdMoreSync();
+  document.getElementById("x").onclick=shut;
+  document.getElementById("go").onclick=()=>{
+    const sl=one("pdsev");if(!sl){toast("Pick how bad");return}
+    const s=PD_SEV.find(x=>x[1]===sl)[0];
+    const ll=one("pdlen"),len=ll?PD_LEN.find(x=>x[1]===ll)[0]:"";
+    if(s!=="none"&&!len){toast("Pick how long it lasted");return}
+    savePost(a,s,picked("pdsigns"),len);
+    shut();toast(s==="none"?"Saved: no postdrome":"Day after saved");
+  };
+}
+// None on the card is one tap; Mild or Wiped out opens the sheet for the detail
+function quickPost(id,sev){
+  const a=S.attacks[id];if(!a)return;
+  if(sev==="none"){savePost(a,"none",[],"");toast("Saved: no postdrome. Change it in All attacks.")}
+  else postSheet(id,sev);
+}
+
 function scoreSheet(id){
   const a=S.attacks[id];
   openSheet('<div class="sheet-h"><h3>Score this attack</h3><button class="lnk" id="x">Close</button></div>'+
@@ -907,7 +1026,9 @@ function historySheet(){
         (()=>{const x=attackExtras(a);
           return '<div class="ev-d">Meds: '+(x.doses.length?esc(x.doses.map(doseLabel).join(" · ")):"none logged")+"</div>"+
             '<div class="ev-d">BP: '+(x.bp.length?esc(x.bp.map(r=>hhmm(r.at)+" "+r.sys+"/"+r.dia+(r.pulse?" p"+r.pulse:"")).join(" · ")):"none logged")+"</div>"})()+
-        '<div style="margin-top:8px"><button class="lnk" data-score="'+a.id+'">'+(a.scored?"Edit":"Score it")+"</button></div></div>";
+        (a.endedAt?'<div class="ev-d">After: '+esc(postLabel(a.post))+"</div>":"")+
+        '<div style="margin-top:8px"><button class="lnk" data-score="'+a.id+'">'+(a.scored?"Edit":"Score it")+"</button>"+
+        (a.endedAt?'<button class="lnk" data-post="'+a.id+'" style="margin-left:18px">Day after</button>':"")+"</div></div>";
     }).join(""):'<div class="empty"><b>Nothing yet</b><span>Attacks appear here once you close one.</span></div>'));
   document.getElementById("x").onclick=shut;
   document.getElementById("addPast").onclick=()=>{
@@ -915,6 +1036,7 @@ function historySheet(){
     scoreSheet(a.id);
   };
   sheet.querySelectorAll("[data-score]").forEach(b=>b.onclick=()=>scoreSheet(b.dataset.score));
+  sheet.querySelectorAll("[data-post]").forEach(b=>b.onclick=()=>postSheet(b.dataset.post));
 }
 
 function csv(rows){return rows.map(r=>r.map(c=>{const s=String(c==null?"":c);
@@ -926,12 +1048,13 @@ function saveFile(name,text,mime){
   setTimeout(()=>{URL.revokeObjectURL(u);a.remove()},500);
 }
 function buildFiles(){
-  const aRows=[["Started","Ended","Hours","Type","Side","Aura","Throbbing","One-sided","Nausea","Light/Sound","Stopped","Worse on movement","Watery eye","Blocked nose","Autonomic side","ID Migraine","POUND","Verdict","Notes"]];
+  const aRows=[["Started","Ended","Hours","Type","Side","Aura","Throbbing","One-sided","Nausea","Light/Sound","Stopped","Worse on movement","Watery eye","Blocked nose","Autonomic side","ID Migraine","POUND","Verdict","Notes","After","After signs","After length"]];
   live("attacks").sort((x,y)=>x.startedAt-y.startedAt).forEach(a=>{const v=score(a),s=a.symptoms||{},au=a.autonomic||{};
     aRows.push([dayKey(a.startedAt)+" "+hhmm(a.startedAt),a.endedAt?dayKey(a.endedAt)+" "+hhmm(a.endedAt):"",
       a.endedAt?(hours(a)||0).toFixed(1):"",a.type||"",(a.side||[]).join(" / "),a.aura?"Y":"N",
       s.throbbing?"Y":"N",s.oneSided?"Y":"N",s.nausea?"Y":"N",s.lightSound?"Y":"N",s.stopped?"Y":"N",s.worseMove?"Y":"N",
-      au.eye?"Y":"N",au.nose?"Y":"N",a.autonomicSide||"",v.id==null?"":v.id,v.pound==null?"":v.pound,v.verdict,a.note||""]);});
+      au.eye?"Y":"N",au.nose?"Y":"N",a.autonomicSide||"",v.id==null?"":v.id,v.pound==null?"":v.pound,v.verdict,a.note||"",
+      a.post?a.post.sev:"",a.post?(a.post.signs||[]).join(" / "):"",a.post?a.post.len:""]);});
   const rRows=[["Date","Time","Systolic","Diastolic","Pulse","Dizzy on standing","Note"]];
   live("readings").sort((x,y)=>x.at-y.at).forEach(r=>rRows.push([dayKey(r.at),hhmm(r.at),r.sys,r.dia,r.pulse||"",r.orthostatic?"Y":"N",r.note||""]));
   const dRows=[["Date","Time","Drug","Class","Helped"]];
@@ -1101,6 +1224,12 @@ document.getElementById("btnSignal").onclick=signalSheet;
 document.getElementById("btnMed").onclick=medSheet;
 // #feed is replaced on every render, so listen on its section
 document.getElementById("feedWrap").onclick=e=>{const b=e.target.closest(".ob");if(b)setOutcome(b.dataset.id,b.dataset.o)};
+document.getElementById("postWrap").onclick=e=>{
+  const q=e.target.closest("[data-pq]");if(q){quickPost(q.dataset.pq,q.dataset.sev);return}
+  const u=e.target.closest("[data-post]");if(u)postSheet(u.dataset.post);
+};
+// the day-after card comes due with time, so refresh when the app comes back to the front
+document.addEventListener("visibilitychange",()=>{if(!document.hidden)render()});
 document.getElementById("btnBp").onclick=bpSheet;
 document.getElementById("btnHistory").onclick=historySheet;
 document.getElementById("btnChart").onclick=chartSheet;
