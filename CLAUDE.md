@@ -39,13 +39,17 @@ Attack ID, **Started** = the timestamp of the dose it refers to, and **Note** =
 (within 2s, as Sheets can round milliseconds); the latest row wins. Never
 re-run `setup()` on a live Sheet to add columns — `sheet()` clears the Log.
 
-`postdrome` records the drained day after an attack, and reuses columns the
-same way: Attack ID, **Started** = when the attack ended, **Type** = `none` /
-`mild` / `heavy`, **Signs** = what, joined with " / ", **Note** = how long
-(`under 12h` / `about a day` / `2+ days` / `still going`). One answer per
-attack; the latest wins. It is asked 24h after the attack ends, not at
-close-out, for the same reason the symptoms are: it hasn't happened yet then.
-"Still going" asks again 12h later, and it stops asking 7 days after the end.
+`postdrome` records the drained, hungover stretch once the pain has gone, and
+reuses columns the same way: Attack ID, **Started** = when the attack ended,
+**Type** = `none` / `mild` / `heavy`, **Signs** = what, joined with " / ",
+**Note** = how long (`few hours` / `rest of day` / `next day` / `2+ days` /
+`still going`). The length bands follow sleep, not hours, because that is how
+it is felt. One answer per attack; the latest wins. It often starts the same
+day, so it is asked 3h after the attack ends, not at close-out, when it hasn't
+happened yet. "Still going" asks again 12h after that answer, and it stops
+asking 7 days after the end. The first version used 24h and the bands
+`under 12h` / `about a day`; any row with those still displays, but is not
+counted in the Patterns length rows.
 `none` is recorded explicitly, because the triptan comparison on Patterns needs
 the attacks without one too. The attack itself still ends when the pain ends,
 so the postdrome never stretches the hours POUND scores.

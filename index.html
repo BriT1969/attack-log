@@ -245,7 +245,7 @@ textarea{min-height:76px;resize:vertical}
   </section>
 
   <section id="postWrap" hidden>
-    <h2>The day after</h2>
+    <h2>After the attack</h2>
     <div id="postList"></div>
   </section>
 
@@ -280,14 +280,17 @@ const SIGNS=["Yawning","Unusual tiredness","Neck / shoulder","Food craving","Moo
 const SIDES=["Right","Left","Both","Back of head"];
 const SYMPTOMS=[["throbbing","Throbbing"],["oneSided","One-sided"],["nausea","Nausea or sickness"],["lightSound","Light or sound hurt"],["stopped","Stopped what I was doing"],["worseMove","Worse on movement"]];
 const AUTO=[["eye","Watery or red eye"],["nose","Blocked or running nose"],["lid","Drooping or puffy lid"]];
-// Postdrome: the drained day after. Asked a day after the attack ends, not at
-// close-out, for the same reason the symptoms are: it hasn't happened yet then.
+// Postdrome: the drained, hungover stretch once the pain has gone. It often
+// starts the same day, so it is asked a few hours after the attack ends: at
+// close-out it hasn't happened yet. Still going covers it outlasting the ask.
 // Labels must not contain " / ", which is the separator in the Signs column.
 const PD_SEV=[["none","None"],["mild","Mild"],["heavy","Wiped out"]];
 const PD_SIGNS=["Tired or drained","Foggy or slow","Neck or shoulder","Low mood","Still light-sensitive","Head feels bruised","Other"];
-const PD_LEN=[["under 12h","Under half a day"],["about a day","About a day"],["2+ days","Two days or more"],["still going","Still going"]];
-// first ask, re-ask after "still going", stop asking (ms after the attack ends)
-const PD_ASK=24*36e5,PD_AGAIN=12*36e5,PD_STOP=7*864e5;
+// sleep is the natural boundary, so the bands follow it rather than hours
+const PD_LEN=[["few hours","A few hours"],["rest of day","Rest of the day"],["next day","Into the next day"],["2+ days","Two days or more"],["still going","Still going"]];
+// first ask (after the attack ends), ask again (after a Still going answer),
+// stop asking (after the attack ends)
+const PD_ASK=3*36e5,PD_AGAIN=12*36e5,PD_STOP=7*864e5;
 const KEY="attacklog.v1";
 const CFG="attacklog.cfg";
 const COLLS=["attacks","signals","doses","readings"];
@@ -516,7 +519,7 @@ function renderPost(){
     (a.post
       ?'<div class="ev-d">Still going when you answered at '+hhmm(a.post.at)+". Has it lifted?</div>"+
         '<div style="margin-top:8px"><button class="lnk" data-post="'+a.id+'">Update it</button></div>'
-      :'<div class="ev-d">Any drained, hungover feeling once the pain had gone?</div>'+
+      :'<div class="ev-d">Any drained, hungover feeling since the pain went?</div>'+
         '<div class="oc">'+PD_SEV.map(s=>'<button type="button" class="ob" data-pq="'+a.id+'" data-sev="'+s[0]+'">'+s[1]+"</button>").join("")+"</div>")+
     "</div>").join("");
 }
@@ -655,14 +658,14 @@ function medsWorkedHtml(){
 
 function postHtml(all){
   const closed=all.filter(a=>a.endedAt),ans=closed.filter(a=>a.post);
-  const head='<div class="ptitle">The day after</div>';
-  if(!ans.length)return head+'<p class="pnote">Nothing answered yet. Each attack asks about it a day after it ends.</p>';
+  const head='<div class="ptitle">After the attack</div>';
+  if(!ans.length)return head+'<p class="pnote">Nothing answered yet. Each attack asks a few hours after it ends.</p>';
   const trip=a=>attackExtras(a).doses.some(d=>CLASS[d.drug]==="triptan");
   const G=[ans.filter(trip),ans.filter(a=>!trip(a))];
   const n=(g,fn)=>g.filter(fn).length+"/"+g.length;
   const sev=k=>g=>n(g,a=>a.post.sev===k),len=k=>g=>n(g,a=>a.post.len===k);
   const R=[["Answered",g=>String(g.length)],["None",sev("none")],["Mild",sev("mild")],["Wiped out",sev("heavy")],
-    ["Under half a day",len("under 12h")],["About a day",len("about a day")],["Two days or more",len("2+ days")]];
+    ...PD_LEN.filter(x=>x[0]!=="still going").map(x=>[x[1],len(x[0])])];
   return head+'<p class="pnote">'+ans.length+" of "+closed.length+" closed attacks answered. Triptan means one was logged during the attack. "+
     "Triptans tend to go on the worse attacks, so a gap between the columns may be down to the attack, not the drug. "+
     "Answers left at Still going are not in the length rows.</p>"+
@@ -923,10 +926,10 @@ function press(name,vals){sheet.querySelectorAll('[data-chips="'+name+'"] .chip'
 function postSheet(id,pre){
   const a=S.attacks[id];if(!a||!a.endedAt)return;
   const p=a.post||{},sev=pre||p.sev;
-  openSheet('<div class="sheet-h"><h3>The day after</h3><button class="lnk" id="x">Close</button></div>'+
+  openSheet('<div class="sheet-h"><h3>After the attack</h3><button class="lnk" id="x">Close</button></div>'+
     '<p class="sheet-note">After the attack on '+dmy(a.startedAt)+", "+hhmm(a.startedAt)+", which ended "+
       (dayKey(a.endedAt)!==dayKey(a.startedAt)?dmy(a.endedAt)+" ":"")+hhmm(a.endedAt)+
-      ". Not the headache: the drained, hungover feeling once the pain had gone.</p>"+
+      ". Not the headache itself: the drained, hungover feeling once the pain went.</p>"+
     '<div class="field"><label>How bad</label>'+chipRow("pdsev",PD_SEV.map(x=>x[1]),false)+"</div>"+
     '<div id="pdMore">'+
       '<div class="field"><label>At any point after it</label>'+chipRow("pdsigns",PD_SIGNS,true)+"</div>"+
@@ -944,7 +947,7 @@ function postSheet(id,pre){
     const ll=one("pdlen"),len=ll?PD_LEN.find(x=>x[1]===ll)[0]:"";
     if(s!=="none"&&!len){toast("Pick how long it lasted");return}
     savePost(a,s,picked("pdsigns"),len);
-    shut();toast(s==="none"?"Saved: no postdrome":"Day after saved");
+    shut();toast(s==="none"?"Saved: no postdrome":"Saved");
   };
 }
 // None on the card is one tap; Mild or Wiped out opens the sheet for the detail
@@ -1028,7 +1031,7 @@ function historySheet(){
             '<div class="ev-d">BP: '+(x.bp.length?esc(x.bp.map(r=>hhmm(r.at)+" "+r.sys+"/"+r.dia+(r.pulse?" p"+r.pulse:"")).join(" · ")):"none logged")+"</div>"})()+
         (a.endedAt?'<div class="ev-d">After: '+esc(postLabel(a.post))+"</div>":"")+
         '<div style="margin-top:8px"><button class="lnk" data-score="'+a.id+'">'+(a.scored?"Edit":"Score it")+"</button>"+
-        (a.endedAt?'<button class="lnk" data-post="'+a.id+'" style="margin-left:18px">Day after</button>':"")+"</div></div>";
+        (a.endedAt?'<button class="lnk" data-post="'+a.id+'" style="margin-left:18px">Afterwards</button>':"")+"</div></div>";
     }).join(""):'<div class="empty"><b>Nothing yet</b><span>Attacks appear here once you close one.</span></div>'));
   document.getElementById("x").onclick=shut;
   document.getElementById("addPast").onclick=()=>{
@@ -1228,7 +1231,7 @@ document.getElementById("postWrap").onclick=e=>{
   const q=e.target.closest("[data-pq]");if(q){quickPost(q.dataset.pq,q.dataset.sev);return}
   const u=e.target.closest("[data-post]");if(u)postSheet(u.dataset.post);
 };
-// the day-after card comes due with time, so refresh when the app comes back to the front
+// the after-the-attack card comes due with time, so refresh when the app comes back to the front
 document.addEventListener("visibilitychange",()=>{if(!document.hidden)render()});
 document.getElementById("btnBp").onclick=bpSheet;
 document.getElementById("btnHistory").onclick=historySheet;
