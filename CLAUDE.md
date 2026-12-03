@@ -102,6 +102,19 @@ Naratriptan), combo (Paracetamol+Caffeine+Aspirin, Lemsip), simple
 are **not independent** — the combined any-acute-med count is the one that
 matters most, and it is the number to surface.
 
+## Patterns: cycles
+
+A cluster is a run of attack days with no more than 2 clear days inside it
+(`clusterList()`). The cycle finder folds the last 20 weeks into rows of N days
+(4–14, chosen length kept in `localStorage`, not the Sheet) and reports the
+share of attack days in the busiest 3 consecutive days of the cycle. Chance is
+judged by dropping each *cluster*, shape kept, at a random point in the cycle,
+400 seeded runs, 95th percentile. Do not "simplify" that to shuffling single
+days: days in one run sit next to each other whatever the rhythm, so a
+day-level shuffle makes every cycle length look better than chance. The page
+also warns that picking the best of 11 lengths is itself a multiple-comparison
+trap. Chart colours were checked with the dataviz validator against `--bg`.
+
 ## Known issues
 
 - **"Drooping or puffy lid" is dead.** It is in the `AUTO` array and can be

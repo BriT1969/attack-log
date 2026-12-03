@@ -203,6 +203,10 @@ textarea{min-height:76px;resize:vertical}
 .hb small{font-family:var(--mono);font-size:10px;color:var(--dim-2);height:13px;line-height:13px;white-space:nowrap}
 .ptitle{font-size:12px;font-family:var(--mono);color:var(--dim-2);text-transform:uppercase;letter-spacing:.08em;margin:18px 0 2px}
 .pnote{font-size:13px;color:var(--dim);margin:0 0 6px}
+.cystep{display:flex;align-items:center;gap:10px;margin:6px 0 4px}
+.cystep b{font-family:var(--mono);font-weight:500;font-size:14px;min-width:70px;text-align:center}
+.cystep .ob{min-width:44px;min-height:36px;font-size:17px;color:var(--fg)}
+.cystep .ob:disabled{opacity:.35;cursor:default}
 /* dose outcome + comparison tables */
 .oc{display:flex;gap:6px;align-items:center;margin-top:8px;flex-wrap:wrap}
 .oc span{font-size:12px;color:var(--dim-2);margin-right:2px}
@@ -612,14 +616,178 @@ function hist(counts,labels,alt){
   const mx=Math.max.apply(null,counts.concat([1]));
   return '<div class="hist">'+counts.map((c,i)=>'<div class="hb'+(alt?" alt":"")+'"><small>'+(c||"")+'</small><div class="bar"><i style="height:'+(c/mx*100)+'%"></i></div><small>'+(labels[i]||"")+"</small></div>").join("")+"</div>";
 }
+// a calendar date as a whole day number; UTC maths, so clock changes can't shift it
+function dnumK(k){const p=k.split("-");return Math.round(Date.UTC(+p[0],+p[1]-1,+p[2])/DAY)}
+function dateOfN(n){const u=new Date(n*DAY);return new Date(u.getUTCFullYear(),u.getUTCMonth(),u.getUTCDate()).getTime()}
+function wdOfN(n){return new Date(n*DAY).getUTCDay()}
+// a cluster is a run of attack days with no more than 2 clear days inside it
 function clusterList(atks){
   const keys=[...new Set(atks.map(a=>dayKey(a.startedAt)))].sort();
-  const dnum=k=>{const p=k.split("-");return Math.round(new Date(+p[0],+p[1]-1,+p[2]).getTime()/DAY)};
   const cl=[];
-  keys.forEach(k=>{const n=dnum(k),last=cl[cl.length-1];
+  keys.forEach(k=>{const n=dnumK(k),last=cl[cl.length-1];
     if(last&&n-last.endN<=3){last.endN=n;last.endK=k;last.days++}else cl.push({startK:k,endK:k,startN:n,endN:n,days:1})});
-  cl.forEach(c=>{c.attacks=atks.filter(a=>{const k=dayKey(a.startedAt);return k>=c.startK&&k<=c.endK}).length});
+  cl.forEach(c=>{c.span=c.endN-c.startN+1;c.attacks=atks.filter(a=>{const k=dayKey(a.startedAt);return k>=c.startK&&k<=c.endK}).length});
   return cl;
+}
+const pcell=(n,l)=>'<div class="stat" style="cursor:default"><div class="n">'+n+'</div><div class="l">'+l+"</div></div>";
+
+/* ---------- cycles ----------
+   The cycle finder folds the calendar into rows of P days: a real P-day rhythm
+   stacks attacks in the same columns. Chance is judged by dropping each cluster,
+   shape kept, at a random point in the cycle. Shuffling single days instead would
+   flatter any cycle length, because days in a run of three sit next to each other
+   whatever the rhythm. */
+const CYCKEY="attacklog.cycle",CW=3,CYMIN=4,CYMAX=14,CYDAYS=140,CYROW=20;
+const WD=["Sun","Mon","Tue","Wed","Thu","Fri","Sat"];
+// checked with the dataviz validator against --bg: ember for attack days, a grey
+// for clear days that stays apart from it under colour-blind simulation
+const C_ON="#d2664a",C_OFF="#5a4e44",C_EMPTY="#272019";
+function getCyc(){try{const n=+localStorage.getItem(CYCKEY);return n>=CYMIN&&n<=CYMAX?n:7}catch(e){return 7}}
+function setCyc(n){try{localStorage.setItem(CYCKEY,String(n))}catch(e){}}
+// seeded, so the chance figure doesn't wobble each time the page opens
+function rng(seed){return()=>{seed=seed+0x6D2B79F5|0;let t=Math.imul(seed^seed>>>15,1|seed);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
+function bestWin(c){const P=c.length;let b=-1,at=0;for(let s=0;s<P;s++){let n=0;for(let j=0;j<CW;j++)n+=c[(s+j)%P];if(n>b){b=n;at=s}}return{n:b,at:at}}
+function cycFit(ns,groups,P,epoch){
+  const counts=Array(P).fill(0);ns.forEach(n=>counts[(n-epoch)%P]++);
+  const best=bestWin(counts),N=ns.length,r=rng(7919*P),sh=[];
+  for(let i=0;i<400;i++){const c=Array(P).fill(0);
+    groups.forEach(g=>{const s=Math.floor(r()*P);g.forEach(n=>c[(n-epoch+s)%P]++)});sh.push(bestWin(c).n/N)}
+  sh.sort((a,b)=>a-b);
+  return{P:P,counts:counts,best:best,N:N,share:N?best.n/N:0,chance:sh[Math.floor(sh.length*.95)]};
+}
+function cycData(all){
+  const dmap={};all.forEach(a=>{const n=dnumK(dayKey(a.startedAt));dmap[n]=(dmap[n]||0)+1});
+  const days=Object.keys(dmap).map(Number).sort((a,b)=>a-b);
+  const todayN=dnumK(dayKey(Date.now())),firstN=days[0];
+  const epoch=firstN-(wdOfN(firstN)+6)%7; // the Monday on or before the first attack day
+  const from=Math.max(firstN,todayN-CYDAYS+1),ns=days.filter(n=>n>=from);
+  const groups=[];ns.forEach(n=>{const g=groups[groups.length-1];if(g&&n-g[g.length-1]<=3)g.push(n);else groups.push([n])});
+  const fits=[];for(let p=CYMIN;p<=CYMAX;p++)fits.push(cycFit(ns,groups,p,epoch));
+  return{dmap:dmap,todayN:todayN,firstN:firstN,epoch:epoch,from:from,groups:groups,fits:fits,trimmed:firstN<from};
+}
+function topRound(x,y,w,h){const r=Math.min(4,h,w/2);return "M"+x+","+(y+h)+"V"+(y+r)+"Q"+x+","+y+" "+(x+r)+","+y+"H"+(x+w-r)+"Q"+(x+w)+","+y+" "+(x+w)+","+(y+r)+"V"+(y+h)+"Z"}
+function botRound(x,y,w,h){const r=Math.min(4,h,w/2);return "M"+x+","+y+"V"+(y+h-r)+"Q"+x+","+(y+h)+" "+(x+r)+","+(y+h)+"H"+(x+w-r)+"Q"+(x+w)+","+(y+h)+" "+(x+w)+","+(y+h-r)+"V"+y+"Z"}
+function hair(x1,x2,y1,y2,col){return '<line x1="'+x1+'" x2="'+x2+'" y1="'+y1+'" y2="'+y2+'" stroke="'+(col||"var(--grid)")+'" stroke-width="1"/>'}
+function winLabel(P,epoch,at){
+  return P===7?WD[wdOfN(epoch+at)]+" to "+WD[wdOfN(epoch+(at+CW-1)%P)]:"days "+(at+1)+" to "+((at+CW-1)%P+1)+" of the cycle";
+}
+
+// days on (up) and clear days after (down) for each cluster, newest on the right
+function runsSvg(cl,todayN){
+  const L=cl.slice(-12),n=L.length;
+  const it=L.map((c,i)=>{const nx=L[i+1];return{c:c,on:c.span,off:nx?nx.startN-c.endN-1:Math.max(0,todayN-c.endN),open:!nx}});
+  const LW=24,TOP=8,PH=150,mOn=Math.max(...it.map(d=>d.on)),mOff=Math.max(1,...it.map(d=>d.off));
+  const u=PH/(mOn+mOff),Y0=TOP+mOn*u,slot=(VW-LW-4)/n,bw=Math.min(18,slot-8),H=TOP+PH+18;
+  const offs=it.filter(d=>!d.open).map(d=>d.off),mdOn=median(it.map(d=>d.on)),mdOff=median(offs);
+  let s="";
+  for(let d=2;d<=mOn;d+=2)s+=hair(LW,VW-4,Y0-d*u,Y0-d*u)+'<text x="'+(LW-5)+'" y="'+(Y0-d*u+3)+'" font-size="9" text-anchor="end">'+d+"</text>";
+  for(let d=2;d<=mOff;d+=2)s+=hair(LW,VW-4,Y0+d*u,Y0+d*u)+'<text x="'+(LW-5)+'" y="'+(Y0+d*u+3)+'" font-size="9" text-anchor="end">'+d+"</text>";
+  it.forEach((d,i)=>{
+    const cx=LW+slot*i+slot/2,bx=cx-bw/2,c=d.c;
+    const name=c.startK===c.endK?dmy(dateOfN(c.startN)):dmy(dateOfN(c.startN))+" to "+dmy(dateOfN(c.endN));
+    const t=name+" · "+d.on+" day"+(d.on===1?"":"s")+" on, "+d.off+" clear "+(d.open?"so far":"after");
+    s+='<rect data-t="'+esc(t)+'" x="'+(cx-slot/2)+'" y="'+TOP+'" width="'+slot+'" height="'+PH+'" fill="transparent"/>';
+    // a 2px gap either side of the baseline keeps the up and down bars apart
+    if(d.on)s+='<path pointer-events="none" d="'+topRound(bx,Y0-d.on*u,bw,d.on*u-1)+'" fill="'+C_ON+'"/>';
+    if(d.off)s+='<path pointer-events="none" d="'+botRound(bx,Y0+1,bw,d.off*u-1)+'" fill="'+C_OFF+'"'+(d.open?' opacity="0.45"':"")+"/>";
+    if(n<=6||i%2===(n-1)%2)s+='<text x="'+cx+'" y="'+(H-3)+'" font-size="9" text-anchor="middle">'+dmy(dateOfN(c.startN))+"</text>";
+  });
+  s+=hair(LW,VW-4,Y0,Y0,"var(--line)");
+  if(mdOn!=null)s+=hair(LW,VW-4,Y0-mdOn*u,Y0-mdOn*u,"var(--dim)");
+  if(mdOff!=null)s+=hair(LW,VW-4,Y0+mdOff*u,Y0+mdOff*u,"var(--dim)");
+  return '<svg class="chart" id="ruSvg" viewBox="0 0 '+VW+" "+H+'" role="img" aria-label="Days on and clear days after, for each cluster">'+s+"</svg>";
+}
+
+// the calendar folded into rows of P days, with a column count underneath
+function foldSvg(D,P,f){
+  const LW=48,TOP=14,G=2,pitch=Math.min(30,Math.floor((VW-LW-2)/P)),c=pitch-G,ch=CYROW-G;
+  const r0=Math.floor((D.from-D.epoch)/P),r1=Math.floor((D.todayN-D.epoch)/P),rows=r1-r0+1;
+  const gridH=rows*CYROW,HY=TOP+gridH+8,HH=48,H=HY+HH+14;
+  const x=col=>LW+col*pitch,y=r=>TOP+r*CYROW;
+  let s="";
+  // the busiest CW days of the cycle, as a faint band behind their columns
+  for(let j=0;j<CW;j++){const col=(f.best.at+j)%P;s+='<rect x="'+(x(col)-1)+'" y="'+(TOP-2)+'" width="'+pitch+'" height="'+(HY+HH-TOP+2)+'" fill="var(--amber)" opacity="0.1"/>'}
+  for(let col=0;col<P;col++){const lab=P===7?WD[(col+1)%7][0]:String(col+1);
+    s+='<text x="'+(x(col)+c/2)+'" y="'+(TOP-4)+'" font-size="9" text-anchor="middle">'+lab+"</text>"+
+      '<text x="'+(x(col)+c/2)+'" y="'+(H-2)+'" font-size="9" text-anchor="middle">'+lab+"</text>"}
+  for(let r=0;r<rows;r++){
+    const n0=D.epoch+(r0+r)*P;
+    if(rows<=16||r%2===0)s+='<text x="'+(LW-6)+'" y="'+(y(r)+ch/2+3)+'" font-size="9" text-anchor="end">'+dmy(dateOfN(n0))+"</text>";
+    for(let col=0;col<P;col++){const n=n0+col;if(n<D.from||n>D.todayN)continue;
+      s+='<rect data-n="'+n+'" x="'+x(col)+'" y="'+y(r)+'" width="'+c+'" height="'+ch+'" rx="3" fill="'+(D.dmap[n]?C_ON:C_EMPTY)+'"'+
+        (n===D.todayN?' stroke="var(--amber)" stroke-width="1.5"':"")+"/>"}
+  }
+  const mx=Math.max(1,...f.counts),base=HY+HH-12,bw=Math.min(16,c-6);
+  f.counts.forEach((v,col)=>{const h=v/mx*(HH-24);
+    if(v)s+='<path d="'+topRound(x(col)+(c-bw)/2,base-h,bw,h)+'" fill="'+C_ON+'"/>';
+    s+='<text x="'+(x(col)+c/2)+'" y="'+(base-h-3)+'" font-size="9" text-anchor="middle">'+v+"</text>"});
+  s+=hair(LW,x(P-1)+c,base,base,"var(--line)");
+  return '<svg class="chart" viewBox="0 0 '+VW+" "+H+'" role="img" aria-label="Attack days folded into a '+P+'-day cycle">'+s+"</svg>";
+}
+
+// one bar per cycle length: share in the busiest CW days, with chance's 1-in-20 level as a tick
+function fitSvg(fits,P){
+  const LW=30,TOP=8,PH=90,base=TOP+PH,n=fits.length,slot=(VW-LW-4)/n,bw=Math.min(16,slot-8),H=base+16;
+  let s="";
+  [0,50,100].forEach(p=>{const yy=base-p/100*PH;s+=hair(LW,VW-4,yy,yy,p?"var(--grid)":"var(--line)")+'<text x="'+(LW-5)+'" y="'+(yy+3)+'" font-size="9" text-anchor="end">'+p+"%</text>"});
+  fits.forEach((f,i)=>{const cx=LW+slot*i+slot/2,h=f.share*PH,ty=base-f.chance*PH;
+    s+='<rect data-p="'+f.P+'" x="'+(cx-slot/2)+'" y="'+TOP+'" width="'+slot+'" height="'+(PH+16)+'" fill="transparent"/>';
+    if(h)s+='<path pointer-events="none" d="'+topRound(cx-bw/2,base-h,bw,h)+'" fill="'+(f.P===P?C_ON:C_OFF)+'"/>';
+    s+='<line pointer-events="none" x1="'+(cx-bw/2-3)+'" x2="'+(cx+bw/2+3)+'" y1="'+ty+'" y2="'+ty+'" stroke="var(--fg)" stroke-width="1.5"/>'+
+      '<text pointer-events="none" x="'+cx+'" y="'+(H-2)+'" font-size="9" text-anchor="middle"'+(f.P===P?' style="fill:var(--fg)"':"")+">"+f.P+"</text>"});
+  return '<svg class="chart" viewBox="0 0 '+VW+" "+H+'" role="img" aria-label="How well each cycle length fits">'+s+"</svg>";
+}
+
+function cyclesHtml(all,cl){
+  const head='<div class="ptitle">Cycles</div>';
+  if(cl.length<3)return head+'<p class="pnote">Needs at least 3 clusters of attacks.</p>';
+  const todayN=dnumK(dayKey(Date.now())),ons=cl.map(c=>c.span),offs=[],starts=[];
+  for(let i=1;i<cl.length;i++){offs.push(cl[i].startN-cl[i-1].endN-1);starts.push(cl[i].startN-cl[i-1].startN)}
+  const f1=v=>v==null?"-":String(Math.round(v*10)/10);
+  return head+
+    '<p class="pnote">A cluster is a run of attack days with no more than 2 clear days inside it. Medians over '+cl.length+" clusters.</p>"+
+    '<div class="stats" style="margin-bottom:4px">'+
+      pcell(f1(median(ons)),"median days on")+pcell(f1(median(offs)),"median clear days between")+
+      pcell(f1(median(starts)),"median days, start to start")+pcell(String(todayN-cl[cl.length-1].endN),"clear days so far")+
+    "</div>"+
+    '<div class="ptitle">Each cluster: days on, days off</div>'+
+    '<div class="readout" id="ruRo">Tap a cluster</div>'+runsSvg(cl,todayN)+
+    '<div class="key"><span><i style="background:'+C_ON+'"></i>Days on</span><span><i style="background:'+C_OFF+'"></i>Clear days after</span>'+
+      '<span><i style="background:'+C_OFF+';opacity:.45"></i>Clear so far</span>'+
+      '<span><i style="height:0;border-top:1px solid var(--dim);border-radius:0"></i>Median</span></div>'+
+    '<div class="ptitle">Cycle finder</div>'+
+    '<p class="pnote">Each row is one cycle. If attacks follow it, they stack in the same columns. A slow drift to the right means the real cycle is a little longer, to the left a little shorter. At 7 days the columns are weekdays.</p>'+
+    '<div id="cyBox"></div>';
+}
+function renderCyc(D,P){
+  const f=D.fits.find(x=>x.P===P),pct=v=>Math.round(v*100)+"%",beat=f.share>f.chance,an=P===8||P===11?"an ":"a ";
+  document.getElementById("cyBox").innerHTML=
+    '<div class="cystep"><button type="button" class="ob" data-cy="-1" aria-label="Shorter cycle"'+(P<=CYMIN?" disabled":"")+">&minus;</button>"+
+      "<b>"+P+' days</b><button type="button" class="ob" data-cy="1" aria-label="Longer cycle"'+(P>=CYMAX?" disabled":"")+">+</button></div>"+
+    '<div class="readout" id="cyRo">Tap a day</div>'+foldSvg(D,P,f)+
+    '<div class="key"><span><i style="background:'+C_ON+'"></i>Attack day</span><span><i style="background:'+C_EMPTY+'"></i>Clear</span>'+
+      '<span><i style="background:'+C_EMPTY+';box-shadow:inset 0 0 0 1.5px var(--amber)"></i>Today</span>'+
+      '<span><i style="background:var(--amber);opacity:.35"></i>Busiest '+CW+" days</span></div>"+
+    '<p class="pnote" style="margin-top:10px">Busiest '+CW+" days ("+winLabel(P,D.epoch,f.best.at)+"): "+f.best.n+" of "+f.N+" attack days, "+pct(f.share)+
+      ". Dropped at random points in the cycle, the same clusters would put "+pct(f.chance)+" or more there only 1 time in 20. "+
+      (beat?"So "+an+P+"-day rhythm stands out from chance.":"So at this much data "+an+P+"-day rhythm does not stand out from chance.")+
+      (D.groups.length<8?" With only "+D.groups.length+" clusters, treat that as a hint either way.":"")+
+      (D.trimmed?" Uses the last "+(CYDAYS/7)+" weeks.":"")+"</p>"+
+    '<div class="ptitle">Which cycle length fits</div>'+
+    '<p class="pnote">Bar: share of attack days in the busiest '+CW+" days at each length. Tick: what chance reaches 1 time in 20. "+
+      "Picking the best of "+D.fits.length+" lengths is itself a way to fool yourself, so a bar only just over its tick is weak evidence. Tap a bar to look at that length.</p>"+
+    fitSvg(D.fits,P);
+}
+function wireCycles(D){
+  const box=document.getElementById("cyBox");if(!box)return;
+  renderCyc(D,getCyc());
+  box.onclick=e=>{
+    const st=e.target.closest("[data-cy]"),fp=e.target.closest("[data-p]"),cel=e.target.closest("[data-n]");
+    if(st||fp){const p=fp?+fp.dataset.p:Math.max(CYMIN,Math.min(CYMAX,getCyc()+ +st.dataset.cy));setCyc(p);renderCyc(D,p);return}
+    if(cel){const n=+cel.dataset.n,k=D.dmap[n]||0;
+      document.getElementById("cyRo").textContent=WD[wdOfN(n)]+" "+dmy(dateOfN(n))+" · "+(k?k+" attack"+(k===1?"":"s"):"clear")}
+  };
+  document.getElementById("ruSvg").onclick=e=>{const b=e.target.closest("[data-t]");if(b)document.getElementById("ruRo").textContent=b.dataset.t};
 }
 function nightDayHtml(all){
   const isNight=a=>{const h=new Date(a.startedAt).getHours();return h>=22||h<8};
@@ -709,11 +877,9 @@ function patternsSheet(){
       '<p class="pnote">Bedtime means when you usually fall asleep. A late night or shift work will blur this.</p>';
   }
   const cl=clusterList(all);
-  const gaps=[];for(let i=1;i<cl.length;i++)gaps.push(cl[i].startN-cl[i-1].endN);
   const recent=cl.slice().reverse().slice(0,12);
-  const dmyk=k=>{const p=k.split("-");return dmy(new Date(+p[0],+p[1]-1,+p[2]).getTime())};
-  const md=median(cl.map(c=>c.days));
-  const cell=(n,l)=>'<div class="stat" style="cursor:default"><div class="n">'+n+'</div><div class="l">'+l+"</div></div>";
+  const dmyk=k=>dmy(dateOfN(dnumK(k)));
+  const cell=pcell;
   openSheet('<div class="sheet-h"><h3>Patterns</h3><button class="lnk" id="x">Close</button></div>'+
     '<p class="sheet-note">All '+all.length+' logged attacks. Descriptive only: it shows when and how they happen, it does not diagnose.</p>'+
     '<div class="stats" style="margin-bottom:4px">'+
@@ -727,19 +893,19 @@ function patternsSheet(){
     '<div class="ptitle">How long they last</div><p class="pnote">Hours.</p>'+hist(dc,B.map(b=>b[2]))+
     '<div class="field" style="margin-top:14px"><label for="bedt">Usual bedtime (optional)</label>'+
       '<input type="time" id="bedt" value="'+esc(bed)+'"></div>'+bedHtml+
-    nightDayHtml(all)+medsWorkedHtml()+postHtml(all)+
+    nightDayHtml(all)+medsWorkedHtml()+postHtml(all)+cyclesHtml(all,cl)+
     '<div class="ptitle">Clusters</div>'+
-    '<p class="pnote">Attack days less than 4 days apart are grouped into one cluster. '+cl.length+" cluster"+(cl.length===1?"":"s")+
-      (gaps.length?", median gap between them "+Math.round(median(gaps))+" days":"")+
-      (cl.length?", median "+md+" attack day"+(md===1?"":"s")+" each":"")+".</p>"+
+    '<p class="pnote">Newest first: the numbers behind the charts above.</p>'+
     '<div class="dl">'+recent.map((c,i)=>{
       const older=recent[i+1];
       return '<div class="dl-row"><div><div class="dl-n">'+(c.startK===c.endK?dmyk(c.startK):dmyk(c.startK)+" to "+dmyk(c.endK))+
-        '</div><div class="dl-s">'+c.days+" day"+(c.days===1?"":"s")+" · "+c.attacks+" attack"+(c.attacks===1?"":"s")+"</div></div>"+
-        (older?'<div class="dl-t"><small>'+(c.startN-older.endN)+" days after the previous</small></div>":"")+"</div>";
+        '</div><div class="dl-s">'+c.span+" day"+(c.span===1?"":"s")+" on · "+c.attacks+" attack"+(c.attacks===1?"":"s")+
+        (c.days<c.span?" on "+c.days+" of them":"")+"</div></div>"+
+        (older?'<div class="dl-t"><small>'+(c.startN-older.endN-1)+" clear days before</small></div>":"")+"</div>";
     }).join("")+"</div>");
   document.getElementById("x").onclick=shut;
   document.getElementById("bedt").onchange=e=>{setBed(e.target.value);patternsSheet()};
+  if(cl.length>=3)wireCycles(cycData(all));
 }
 
 /* ---------- toast ---------- */
