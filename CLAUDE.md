@@ -115,6 +115,24 @@ day-level shuffle makes every cycle length look better than chance. The page
 also warns that picking the best of 11 lengths is itself a multiple-comparison
 trap. Chart colours were checked with the dataviz validator against `--bg`.
 
+Every window wraps round the end of the cycle, and all statistics are worked
+out from a fixed anchor (the Monday on or before the first attack day) with a
+never-negative `md()` modulo. The ◀ ▶ phase control only rotates the drawing
+(`cyPh`, reset when the length changes). A tie for busiest window goes to
+the one with more attack days in the last 4 cycles, then to the one whose
+next run starts soonest. Those are real counts and dates, so neither the
+anchor nor the phase can change a score or a prediction. It was tested by
+shifting the anchor every way for every length.
+
+Predictions: the projected window is the next run of the busiest 3 days that
+*starts after today*, so a locked prediction never includes a known day.
+Locks are append-only in `localStorage` (`attacklog.predictions`, per device,
+not the Sheet), one open per cycle length, and are scored on the fly, never
+rewritten. Hits and misses count once the window has passed. "Outside" counts
+attack days from the day after locking to the end of that cycle (window start
++ length − 1), marked "so far" until then. The list shows the share of all
+days that were attack days, as the blind-guess baseline.
+
 ## Known issues
 
 - **"Drooping or puffy lid" is dead.** It is in the `AUTO` array and can be

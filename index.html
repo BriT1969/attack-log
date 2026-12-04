@@ -207,6 +207,8 @@ textarea{min-height:76px;resize:vertical}
 .cystep b{font-family:var(--mono);font-weight:500;font-size:14px;min-width:70px;text-align:center}
 .cystep .ob{min-width:44px;min-height:36px;font-size:17px;color:var(--fg)}
 .cystep .ob:disabled{opacity:.35;cursor:default}
+.cyph{margin-left:auto;display:flex;gap:6px}
+.cyph .ob{font-size:12px}
 /* dose outcome + comparison tables */
 .oc{display:flex;gap:6px;align-items:center;margin-top:8px;flex-wrap:wrap}
 .oc span{font-size:12px;color:var(--dim-2);margin-right:2px}
@@ -646,12 +648,25 @@ function getCyc(){try{const n=+localStorage.getItem(CYCKEY);return n>=CYMIN&&n<=
 function setCyc(n){try{localStorage.setItem(CYCKEY,String(n))}catch(e){}}
 // seeded, so the chance figure doesn't wobble each time the page opens
 function rng(seed){return()=>{seed=seed+0x6D2B79F5|0;let t=Math.imul(seed^seed>>>15,1|seed);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
+// every window wraps round the end of the cycle ((s+j)%P), so where a row starts
+// can never change a score: rotating the counts leaves the best window's total alone
 function bestWin(c){const P=c.length;let b=-1,at=0;for(let s=0;s<P;s++){let n=0;for(let j=0;j<CW;j++)n+=c[(s+j)%P];if(n>b){b=n;at=s}}return{n:b,at:at}}
-function cycFit(ns,groups,P,epoch){
-  const counts=Array(P).fill(0);ns.forEach(n=>counts[(n-epoch)%P]++);
-  const best=bestWin(counts),N=ns.length,r=rng(7919*P),sh=[];
+// JS % goes negative for days before the anchor; this never does
+const md=(x,P)=>((x%P)+P)%P;
+// the observed best window. Ties go to the window that caught more attack days in
+// the last 4 cycles, then to the one whose next run starts soonest. All three keys
+// are real dates and counts, so neither the anchor nor the drawn phase can change it.
+function pickWin(counts,recent,epoch,todayN){const P=counts.length;let b=null;
+  for(let s=0;s<P;s++){let n=0,r=0;for(let j=0;j<CW;j++){n+=counts[(s+j)%P];r+=recent[(s+j)%P]}
+    const nx=todayN+1+md(epoch+s-todayN-1,P); // first start of this window after today
+    if(!b||n>b.n||(n===b.n&&(r>b.r||(r===b.r&&nx<b.nx))))b={n:n,r:r,nx:nx,at:s}}
+  return b}
+function cycFit(ns,groups,P,epoch,todayN){
+  const counts=Array(P).fill(0),recent=Array(P).fill(0);
+  ns.forEach(n=>{counts[md(n-epoch,P)]++;if(n>todayN-4*P)recent[md(n-epoch,P)]++});
+  const best=pickWin(counts,recent,epoch,todayN),N=ns.length,r=rng(7919*P),sh=[];
   for(let i=0;i<400;i++){const c=Array(P).fill(0);
-    groups.forEach(g=>{const s=Math.floor(r()*P);g.forEach(n=>c[(n-epoch+s)%P]++)});sh.push(bestWin(c).n/N)}
+    groups.forEach(g=>{const s=Math.floor(r()*P);g.forEach(n=>c[md(n-epoch+s,P)]++)});sh.push(bestWin(c).n/N)}
   sh.sort((a,b)=>a-b);
   return{P:P,counts:counts,best:best,N:N,share:N?best.n/N:0,chance:sh[Math.floor(sh.length*.95)]};
 }
@@ -662,7 +677,7 @@ function cycData(all){
   const epoch=firstN-(wdOfN(firstN)+6)%7; // the Monday on or before the first attack day
   const from=Math.max(firstN,todayN-CYDAYS+1),ns=days.filter(n=>n>=from);
   const groups=[];ns.forEach(n=>{const g=groups[groups.length-1];if(g&&n-g[g.length-1]<=3)g.push(n);else groups.push([n])});
-  const fits=[];for(let p=CYMIN;p<=CYMAX;p++)fits.push(cycFit(ns,groups,p,epoch));
+  const fits=[];for(let p=CYMIN;p<=CYMAX;p++)fits.push(cycFit(ns,groups,p,epoch,todayN));
   return{dmap:dmap,todayN:todayN,firstN:firstN,epoch:epoch,from:from,groups:groups,fits:fits,trimmed:firstN<from};
 }
 function topRound(x,y,w,h){const r=Math.min(4,h,w/2);return "M"+x+","+(y+h)+"V"+(y+r)+"Q"+x+","+y+" "+(x+r)+","+y+"H"+(x+w-r)+"Q"+(x+w)+","+y+" "+(x+w)+","+(y+r)+"V"+(y+h)+"Z"}
@@ -670,6 +685,50 @@ function botRound(x,y,w,h){const r=Math.min(4,h,w/2);return "M"+x+","+y+"V"+(y+h
 function hair(x1,x2,y1,y2,col){return '<line x1="'+x1+'" x2="'+x2+'" y1="'+y1+'" y2="'+y2+'" stroke="'+(col||"var(--grid)")+'" stroke-width="1"/>'}
 function winLabel(P,epoch,at){
   return P===7?WD[wdOfN(epoch+at)]+" to "+WD[wdOfN(epoch+(at+CW-1)%P)]:"days "+(at+1)+" to "+((at+CW-1)%P+1)+" of the cycle";
+}
+
+/* ---------- predictions ----------
+   The next run of the busiest window that starts after today: future days only,
+   so a locked prediction can't include anything already known. Locked ones are
+   append-only in localStorage (per device) and are scored on the fly from the
+   logged attacks, never rewritten. */
+const PREDKEY="attacklog.predictions";
+function keyOfN(n){return new Date(n*DAY).toISOString().slice(0,10)}
+function nextWin(D,P,at){let s=D.epoch+at;if(s<=D.todayN)s+=(Math.floor((D.todayN-s)/P)+1)*P;return Array.from({length:CW},(_,j)=>s+j)}
+function dShort(n){return WD[wdOfN(n)]+" "+new Date(n*DAY).getUTCDate()}
+function monOf(n){return dmy(dateOfN(n)).split(" ")[1]}
+function fmtSpan(a,b){return dShort(a)+(monOf(a)!==monOf(b)?" "+monOf(a):"")+" – "+dShort(b)+" "+monOf(b)}
+function getPreds(){try{const a=JSON.parse(localStorage.getItem(PREDKEY)||"[]");return Array.isArray(a)?a:[]}catch(e){return[]}}
+function addPred(p){try{const a=getPreds();a.push(p);localStorage.setItem(PREDKEY,JSON.stringify(a));return true}catch(e){return false}}
+// one open prediction per cycle length: open until its last day has passed
+function openPred(P,todayN){return getPreds().find(p=>p.P===P&&dnumK(p.days[p.days.length-1])>=todayN)||null}
+// hits and misses once the window has passed; attack days outside it are counted
+// from the day after locking to the end of that cycle (window start + P - 1)
+function scorePred(p,dmap,todayN){
+  const ds=p.days.map(dnumK),st=ds[0],en=ds[ds.length-1],lock=dnumK(p.lockedDay),pEnd=st+p.P-1;
+  if(todayN<=en)return{done:false,en:en};
+  const hits=ds.filter(n=>dmap[n]).length;let out=0;
+  for(let n=lock+1;n<=Math.min(pEnd,todayN);n++)if(dmap[n]&&!ds.includes(n))out++;
+  return{done:true,hits:hits,miss:ds.length-hits,out:out,final:todayN>pEnd,pEnd:pEnd};
+}
+function predsHtml(D){
+  const ps=getPreds().slice().reverse();
+  if(!ps.length)return '<p class="pnote">None locked yet. Lock one from the cycle finder. Kept on this device only.</p>';
+  const tot={};
+  ps.forEach(p=>{const s=scorePred(p,D.dmap,D.todayN);if(!s.done)return;
+    const t=tot[p.P]||(tot[p.P]={n:0,hit:0,days:0,out:0});t.n++;t.hit+=s.hits;t.days+=s.hits+s.miss;t.out+=s.out});
+  const span=D.todayN-D.firstN+1,base=Math.round(Object.keys(D.dmap).filter(n=>+n<=D.todayN).length/span*100);
+  const sums=Object.keys(tot).sort((a,b)=>a-b).map(P=>{const t=tot[P];
+    return P+"-day: "+t.hit+" of "+t.days+" predicted days hit ("+Math.round(t.hit/t.days*100)+"%), "+t.out+" attack day"+(t.out===1?"":"s")+" outside, over "+t.n+" prediction"+(t.n===1?"":"s")+"."}).join(" ");
+  return '<p class="pnote">Newest first. Kept on this device only. '+(sums?sums+" ":"")+
+      "For comparison, "+base+"% of days since "+dmy(dateOfN(D.firstN))+" were attack days, so blind guessing would hit about that often.</p>"+
+    '<div class="dl">'+ps.map(p=>{
+      const s=scorePred(p,D.dmap,D.todayN),ds=p.days.map(dnumK);
+      return '<div class="dl-row"><div><div class="dl-n">'+p.P+"-day · "+fmtSpan(ds[0],ds[ds.length-1])+"</div>"+
+        '<div class="dl-s">Locked '+dShort(dnumK(p.lockedDay))+" "+monOf(dnumK(p.lockedDay))+" · "+esc(p.window)+"</div></div>"+
+        (s.done
+          ?'<div class="dl-t">'+s.hits+" hit · "+s.miss+" miss<small>"+s.out+" outside"+(s.final?"":", so far")+"</small></div>"
+          :'<div class="dl-t wait">waiting<small>scores after '+dShort(s.en)+" "+monOf(s.en)+"</small></div>")+"</div>"}).join("")+"</div>";
 }
 
 // days on (up) and clear days after (down) for each cluster, newest on the right
@@ -698,29 +757,35 @@ function runsSvg(cl,todayN){
   return '<svg class="chart" id="ruSvg" viewBox="0 0 '+VW+" "+H+'" role="img" aria-label="Days on and clear days after, for each cluster">'+s+"</svg>";
 }
 
-// the calendar folded into rows of P days, with a column count underneath
-function foldSvg(D,P,f){
+// the calendar folded into rows of P days, with a column count underneath.
+// ph only rotates the drawing: display column col shows cycle column (col+ph)%P.
+// pred is the projected window (future day numbers), drawn as dashed outlines.
+function foldSvg(D,P,f,ph,pred){
   const LW=48,TOP=14,G=2,pitch=Math.min(30,Math.floor((VW-LW-2)/P)),c=pitch-G,ch=CYROW-G;
-  const r0=Math.floor((D.from-D.epoch)/P),r1=Math.floor((D.todayN-D.epoch)/P),rows=r1-r0+1;
+  const e0=D.epoch+ph,lastN=Math.max(D.todayN,...pred);
+  const r0=Math.floor((D.from-e0)/P),r1=Math.floor((lastN-e0)/P),rows=r1-r0+1;
   const gridH=rows*CYROW,HY=TOP+gridH+8,HH=48,H=HY+HH+14;
-  const x=col=>LW+col*pitch,y=r=>TOP+r*CYROW;
+  const x=col=>LW+col*pitch,y=r=>TOP+r*CYROW,cyc=col=>(col+ph)%P;
   let s="";
   // the busiest CW days of the cycle, as a faint band behind their columns
-  for(let j=0;j<CW;j++){const col=(f.best.at+j)%P;s+='<rect x="'+(x(col)-1)+'" y="'+(TOP-2)+'" width="'+pitch+'" height="'+(HY+HH-TOP+2)+'" fill="var(--amber)" opacity="0.1"/>'}
-  for(let col=0;col<P;col++){const lab=P===7?WD[(col+1)%7][0]:String(col+1);
+  for(let j=0;j<CW;j++){const col=((f.best.at+j)%P-ph+P)%P;s+='<rect x="'+(x(col)-1)+'" y="'+(TOP-2)+'" width="'+pitch+'" height="'+(HY+HH-TOP+2)+'" fill="var(--amber)" opacity="0.1"/>'}
+  for(let col=0;col<P;col++){const lab=P===7?WD[wdOfN(e0+col)][0]:String(cyc(col)+1);
     s+='<text x="'+(x(col)+c/2)+'" y="'+(TOP-4)+'" font-size="9" text-anchor="middle">'+lab+"</text>"+
       '<text x="'+(x(col)+c/2)+'" y="'+(H-2)+'" font-size="9" text-anchor="middle">'+lab+"</text>"}
   for(let r=0;r<rows;r++){
-    const n0=D.epoch+(r0+r)*P;
+    const n0=e0+(r0+r)*P;
     if(rows<=16||r%2===0)s+='<text x="'+(LW-6)+'" y="'+(y(r)+ch/2+3)+'" font-size="9" text-anchor="end">'+dmy(dateOfN(n0))+"</text>";
-    for(let col=0;col<P;col++){const n=n0+col;if(n<D.from||n>D.todayN)continue;
+    for(let col=0;col<P;col++){const n=n0+col;if(n<D.from)continue;
+      if(n>D.todayN){
+        if(pred.includes(n))s+='<rect data-n="'+n+'" x="'+(x(col)+.75)+'" y="'+(y(r)+.75)+'" width="'+(c-1.5)+'" height="'+(ch-1.5)+'" rx="3" fill="transparent" stroke="'+C_ON+'" stroke-width="1.5" stroke-dasharray="3 2"/>';
+        continue}
       s+='<rect data-n="'+n+'" x="'+x(col)+'" y="'+y(r)+'" width="'+c+'" height="'+ch+'" rx="3" fill="'+(D.dmap[n]?C_ON:C_EMPTY)+'"'+
         (n===D.todayN?' stroke="var(--amber)" stroke-width="1.5"':"")+"/>"}
   }
   const mx=Math.max(1,...f.counts),base=HY+HH-12,bw=Math.min(16,c-6);
-  f.counts.forEach((v,col)=>{const h=v/mx*(HH-24);
+  for(let col=0;col<P;col++){const v=f.counts[cyc(col)],h=v/mx*(HH-24);
     if(v)s+='<path d="'+topRound(x(col)+(c-bw)/2,base-h,bw,h)+'" fill="'+C_ON+'"/>';
-    s+='<text x="'+(x(col)+c/2)+'" y="'+(base-h-3)+'" font-size="9" text-anchor="middle">'+v+"</text>"});
+    s+='<text x="'+(x(col)+c/2)+'" y="'+(base-h-3)+'" font-size="9" text-anchor="middle">'+v+"</text>"}
   s+=hair(LW,x(P-1)+c,base,base,"var(--line)");
   return '<svg class="chart" viewBox="0 0 '+VW+" "+H+'" role="img" aria-label="Attack days folded into a '+P+'-day cycle">'+s+"</svg>";
 }
@@ -756,23 +821,36 @@ function cyclesHtml(all,cl){
       '<span><i style="background:'+C_OFF+';opacity:.45"></i>Clear so far</span>'+
       '<span><i style="height:0;border-top:1px solid var(--dim);border-radius:0"></i>Median</span></div>'+
     '<div class="ptitle">Cycle finder</div>'+
-    '<p class="pnote">Each row is one cycle. If attacks follow it, they stack in the same columns. A slow drift to the right means the real cycle is a little longer, to the left a little shorter. At 7 days the columns are weekdays.</p>'+
+    '<p class="pnote">Each row is one cycle. If attacks follow it, they stack in the same columns. A slow drift to the right means the real cycle is a little longer, to the left a little shorter. At 7 days the columns are weekdays. '+
+      "&#9664; &#9654; slide the columns round, so a cluster split across two rows shows in one piece. That changes the drawing only, never the numbers.</p>"+
     '<div id="cyBox"></div>';
 }
+let cyPh=0; // display-only rotation of the cycle finder's columns; back to 0 when the length changes
 function renderCyc(D,P){
   const f=D.fits.find(x=>x.P===P),pct=v=>Math.round(v*100)+"%",beat=f.share>f.chance,an=P===8||P===11?"an ":"a ";
+  const pred=nextWin(D,P,f.best.at),locked=openPred(P,D.todayN);
   document.getElementById("cyBox").innerHTML=
     '<div class="cystep"><button type="button" class="ob" data-cy="-1" aria-label="Shorter cycle"'+(P<=CYMIN?" disabled":"")+">&minus;</button>"+
-      "<b>"+P+' days</b><button type="button" class="ob" data-cy="1" aria-label="Longer cycle"'+(P>=CYMAX?" disabled":"")+">+</button></div>"+
-    '<div class="readout" id="cyRo">Tap a day</div>'+foldSvg(D,P,f)+
+      "<b>"+P+' days</b><button type="button" class="ob" data-cy="1" aria-label="Longer cycle"'+(P>=CYMAX?" disabled":"")+">+</button>"+
+      '<span class="cyph"><button type="button" class="ob" data-ph="1" aria-label="Shift columns left">&#9664;</button>'+
+      '<button type="button" class="ob" data-ph="-1" aria-label="Shift columns right">&#9654;</button></span></div>'+
+    '<div class="readout" id="cyRo">Tap a day</div>'+
+    foldSvg(D,P,f,cyPh,pred)+
     '<div class="key"><span><i style="background:'+C_ON+'"></i>Attack day</span><span><i style="background:'+C_EMPTY+'"></i>Clear</span>'+
       '<span><i style="background:'+C_EMPTY+';box-shadow:inset 0 0 0 1.5px var(--amber)"></i>Today</span>'+
+      '<span><i style="background:none;border:1.5px dashed '+C_ON+'"></i>Predicted</span>'+
       '<span><i style="background:var(--amber);opacity:.35"></i>Busiest '+CW+" days</span></div>"+
     '<p class="pnote" style="margin-top:10px">Busiest '+CW+" days ("+winLabel(P,D.epoch,f.best.at)+"): "+f.best.n+" of "+f.N+" attack days, "+pct(f.share)+
       ". Dropped at random points in the cycle, the same clusters would put "+pct(f.chance)+" or more there only 1 time in 20. "+
       (beat?"So "+an+P+"-day rhythm stands out from chance.":"So at this much data "+an+P+"-day rhythm does not stand out from chance.")+
       (D.groups.length<8?" With only "+D.groups.length+" clusters, treat that as a hint either way.":"")+
       (D.trimmed?" Uses the last "+(CYDAYS/7)+" weeks.":"")+"</p>"+
+    '<p class="pnote">If this '+P+"-day rhythm is real, next cluster: <b>"+fmtSpan(pred[0],pred[CW-1])+"</b>.</p>"+
+    (locked
+      ?'<p class="pnote">'+P+"-day prediction locked on "+dShort(dnumK(locked.lockedDay))+" "+monOf(dnumK(locked.lockedDay))+" for "+
+        fmtSpan(dnumK(locked.days[0]),dnumK(locked.days[CW-1]))+". It scores once those days have passed; see Predictions below.</p>"
+      :'<div style="margin:4px 0 8px"><button type="button" class="ob" id="cyLock" style="color:var(--fg)">Lock this prediction</button></div>'+
+        '<p class="pnote">Locking saves these dates as they stand now, to be scored against what actually happens. You can hold one for each cycle length at a time, so 7 and 8 can run side by side.</p>')+
     '<div class="ptitle">Which cycle length fits</div>'+
     '<p class="pnote">Bar: share of attack days in the busiest '+CW+" days at each length. Tick: what chance reaches 1 time in 20. "+
       "Picking the best of "+D.fits.length+" lengths is itself a way to fool yourself, so a bar only just over its tick is weak evidence. Tap a bar to look at that length.</p>"+
@@ -781,11 +859,23 @@ function renderCyc(D,P){
 function wireCycles(D){
   const box=document.getElementById("cyBox");if(!box)return;
   renderCyc(D,getCyc());
+  const pb=document.getElementById("pdBox");if(pb)pb.innerHTML=predsHtml(D);
   box.onclick=e=>{
-    const st=e.target.closest("[data-cy]"),fp=e.target.closest("[data-p]"),cel=e.target.closest("[data-n]");
-    if(st||fp){const p=fp?+fp.dataset.p:Math.max(CYMIN,Math.min(CYMAX,getCyc()+ +st.dataset.cy));setCyc(p);renderCyc(D,p);return}
+    const st=e.target.closest("[data-cy]"),fp=e.target.closest("[data-p]"),ph=e.target.closest("[data-ph]"),cel=e.target.closest("[data-n]");
+    if(st||fp){const p=fp?+fp.dataset.p:Math.max(CYMIN,Math.min(CYMAX,getCyc()+ +st.dataset.cy));
+      if(p!==getCyc())cyPh=0;setCyc(p);renderCyc(D,p);return}
+    if(ph){const P=getCyc();cyPh=(cyPh+ +ph.dataset.ph+P)%P;renderCyc(D,P);return}
+    if(e.target.closest("#cyLock")){
+      const P=getCyc(),f=D.fits.find(x=>x.P===P),days=nextWin(D,P,f.best.at);
+      if(openPred(P,D.todayN))return;
+      const ok=addPred({id:uid(),P:P,days:days.map(keyOfN),lockedAt:Date.now(),lockedDay:keyOfN(D.todayN),
+        window:winLabel(P,D.epoch,f.best.at),share:Math.round(f.share*100),chance:Math.round(f.chance*100)});
+      if(!ok){toast("Couldn't save it on this device");return}
+      renderCyc(D,P);const pb=document.getElementById("pdBox");if(pb)pb.innerHTML=predsHtml(D);
+      toast(P+"-day prediction locked");return}
     if(cel){const n=+cel.dataset.n,k=D.dmap[n]||0;
-      document.getElementById("cyRo").textContent=WD[wdOfN(n)]+" "+dmy(dateOfN(n))+" · "+(k?k+" attack"+(k===1?"":"s"):"clear")}
+      document.getElementById("cyRo").textContent=WD[wdOfN(n)]+" "+dmy(dateOfN(n))+" · "+
+        (n>D.todayN?"predicted, if the "+getCyc()+"-day rhythm holds":k?k+" attack"+(k===1?"":"s"):"clear")}
   };
   document.getElementById("ruSvg").onclick=e=>{const b=e.target.closest("[data-t]");if(b)document.getElementById("ruRo").textContent=b.dataset.t};
 }
@@ -902,7 +992,8 @@ function patternsSheet(){
         '</div><div class="dl-s">'+c.span+" day"+(c.span===1?"":"s")+" on · "+c.attacks+" attack"+(c.attacks===1?"":"s")+
         (c.days<c.span?" on "+c.days+" of them":"")+"</div></div>"+
         (older?'<div class="dl-t"><small>'+(c.startN-older.endN-1)+" clear days before</small></div>":"")+"</div>";
-    }).join("")+"</div>");
+    }).join("")+"</div>"+
+    (cl.length>=3?'<div class="ptitle">Predictions</div><div id="pdBox"></div>':""));
   document.getElementById("x").onclick=shut;
   document.getElementById("bedt").onchange=e=>{setBed(e.target.value);patternsSheet()};
   if(cl.length>=3)wireCycles(cycData(all));
