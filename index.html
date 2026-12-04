@@ -776,11 +776,13 @@ function foldSvg(D,P,f,ph,pred){
     const n0=e0+(r0+r)*P;
     if(rows<=16||r%2===0)s+='<text x="'+(LW-6)+'" y="'+(y(r)+ch/2+3)+'" font-size="9" text-anchor="end">'+dmy(dateOfN(n0))+"</text>";
     for(let col=0;col<P;col++){const n=n0+col;if(n<D.from)continue;
+      // weekday initial in each square: near-black on an attack day, muted ink otherwise
+      const wl=ink=>'<text pointer-events="none" x="'+(x(col)+c/2)+'" y="'+(y(r)+ch/2+3)+'" font-size="9" text-anchor="middle" style="fill:'+ink+'">'+WD[wdOfN(n)][0]+"</text>";
       if(n>D.todayN){
-        if(pred.includes(n))s+='<rect data-n="'+n+'" x="'+(x(col)+.75)+'" y="'+(y(r)+.75)+'" width="'+(c-1.5)+'" height="'+(ch-1.5)+'" rx="3" fill="transparent" stroke="'+C_ON+'" stroke-width="1.5" stroke-dasharray="3 2"/>';
+        if(pred.includes(n))s+='<rect data-n="'+n+'" x="'+(x(col)+.75)+'" y="'+(y(r)+.75)+'" width="'+(c-1.5)+'" height="'+(ch-1.5)+'" rx="3" fill="transparent" stroke="'+C_ON+'" stroke-width="1.5" stroke-dasharray="3 2"/>'+wl("var(--dim)");
         continue}
       s+='<rect data-n="'+n+'" x="'+x(col)+'" y="'+y(r)+'" width="'+c+'" height="'+ch+'" rx="3" fill="'+(D.dmap[n]?C_ON:C_EMPTY)+'"'+
-        (n===D.todayN?' stroke="var(--amber)" stroke-width="1.5"':"")+"/>"}
+        (n===D.todayN?' stroke="var(--amber)" stroke-width="1.5"':"")+"/>"+wl(D.dmap[n]?"#1a0d08":"var(--dim-2)")}
   }
   const mx=Math.max(1,...f.counts),base=HY+HH-12,bw=Math.min(16,c-6);
   for(let col=0;col<P;col++){const v=f.counts[cyc(col)],h=v/mx*(HH-24);
