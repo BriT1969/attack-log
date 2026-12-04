@@ -124,14 +124,19 @@ next run starts soonest. Those are real counts and dates, so neither the
 anchor nor the phase can change a score or a prediction. It was tested by
 shifting the anchor every way for every length.
 
-Predictions: the projected window is the next run of the busiest 3 days that
-*starts after today*, so a locked prediction never includes a known day.
+Predictions (`predDays()`): if today is part-way through a busiest-window run,
+the days of it *after* today, then the next full run. Otherwise just the next
+full run. Defined by date, not by drawn row, so the ◀ ▶ phase can't change it.
+Never today or earlier: a prediction only counts if it was made before the day.
 Locks are append-only in `localStorage` (`attacklog.predictions`, per device,
-not the Sheet), one open per cycle length, and are scored on the fly, never
-rewritten. Hits and misses count once the window has passed. "Outside" counts
-attack days from the day after locking to the end of that cycle (window start
-+ length − 1), marked "so far" until then. The list shows the share of all
-days that were attack days, as the blind-guess baseline.
+not the Sheet), one open per cycle length (open until its last day), and are
+scored on the fly, never rewritten. Each predicted day scores once it has
+passed: today waits until tomorrow. "Outside" counts attack days from the day
+after locking to the end of the last window's cycle (its start + length − 1;
+the last 3 stored days are always that window), marked "so far" until then.
+Locks from before this change hold only 3 days and score the same way. The
+list shows the share of all days that were attack days, as the blind-guess
+baseline.
 
 ## Known issues
 

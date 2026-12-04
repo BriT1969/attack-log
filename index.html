@@ -688,47 +688,57 @@ function winLabel(P,epoch,at){
 }
 
 /* ---------- predictions ----------
-   The next run of the busiest window that starts after today: future days only,
-   so a locked prediction can't include anything already known. Locked ones are
-   append-only in localStorage (per device) and are scored on the fly from the
-   logged attacks, never rewritten. */
+   Predicted days are what's left of the window in progress today (after today
+   only), then the next full window. Worked out by date, not by drawn row, so the
+   ◀ ▶ shift can't change them. Never today or earlier: a prediction only counts if
+   it was made before the day. Locked ones are append-only in localStorage (per
+   device) and are scored on the fly from the logged attacks, never rewritten. */
 const PREDKEY="attacklog.predictions";
 function keyOfN(n){return new Date(n*DAY).toISOString().slice(0,10)}
-function nextWin(D,P,at){let s=D.epoch+at;if(s<=D.todayN)s+=(Math.floor((D.todayN-s)/P)+1)*P;return Array.from({length:CW},(_,j)=>s+j)}
+function predDays(D,P,at){
+  const a=D.epoch+at,cur=a+Math.floor((D.todayN-a)/P)*P; // latest window start on or before today
+  const out=[];for(let j=0;j<CW;j++)if(cur+j>D.todayN)out.push(cur+j); // the rest of it, if any
+  for(let j=0;j<CW;j++)out.push(cur+P+j); // the next full window, always wholly after today
+  return out;
+}
 function dShort(n){return WD[wdOfN(n)]+" "+new Date(n*DAY).getUTCDate()}
 function monOf(n){return dmy(dateOfN(n)).split(" ")[1]}
 function fmtSpan(a,b){return dShort(a)+(monOf(a)!==monOf(b)?" "+monOf(a):"")+" – "+dShort(b)+" "+monOf(b)}
+// "Sat 5 Dec, then Thu 10 – Sat 12 Dec": runs of consecutive days
+function fmtDays(ns){const r=[];ns.forEach(n=>{const l=r[r.length-1];if(l&&n===l[1]+1)l[1]=n;else r.push([n,n])});
+  return r.map(x=>x[0]===x[1]?dShort(x[0])+" "+monOf(x[0]):fmtSpan(x[0],x[1])).join(", then ")}
 function getPreds(){try{const a=JSON.parse(localStorage.getItem(PREDKEY)||"[]");return Array.isArray(a)?a:[]}catch(e){return[]}}
 function addPred(p){try{const a=getPreds();a.push(p);localStorage.setItem(PREDKEY,JSON.stringify(a));return true}catch(e){return false}}
 // one open prediction per cycle length: open until its last day has passed
 function openPred(P,todayN){return getPreds().find(p=>p.P===P&&dnumK(p.days[p.days.length-1])>=todayN)||null}
-// hits and misses once the window has passed; attack days outside it are counted
-// from the day after locking to the end of that cycle (window start + P - 1)
+// each predicted day is scored once it has passed (today isn't over, so it waits).
+// Attack days outside the prediction count from the day after locking to the end of
+// the last window's cycle (its start + P - 1); the last CW days are always that window.
 function scorePred(p,dmap,todayN){
-  const ds=p.days.map(dnumK),st=ds[0],en=ds[ds.length-1],lock=dnumK(p.lockedDay),pEnd=st+p.P-1;
-  if(todayN<=en)return{done:false,en:en};
-  const hits=ds.filter(n=>dmap[n]).length;let out=0;
-  for(let n=lock+1;n<=Math.min(pEnd,todayN);n++)if(dmap[n]&&!ds.includes(n))out++;
-  return{done:true,hits:hits,miss:ds.length-hits,out:out,final:todayN>pEnd,pEnd:pEnd};
+  const ds=p.days.map(dnumK),lock=dnumK(p.lockedDay),pEnd=ds[ds.length-CW>0?ds.length-CW:0]+p.P-1;
+  const past=ds.filter(n=>n<todayN),hits=past.filter(n=>dmap[n]).length;let out=0;
+  for(let n=lock+1;n<=Math.min(pEnd,todayN-1);n++)if(dmap[n]&&!ds.includes(n))out++;
+  return{scored:past.length,hits:hits,miss:past.length-hits,left:ds.length-past.length,out:out,final:todayN>pEnd,first:ds[0]};
 }
 function predsHtml(D){
   const ps=getPreds().slice().reverse();
   if(!ps.length)return '<p class="pnote">None locked yet. Lock one from the cycle finder. Kept on this device only.</p>';
   const tot={};
-  ps.forEach(p=>{const s=scorePred(p,D.dmap,D.todayN);if(!s.done)return;
-    const t=tot[p.P]||(tot[p.P]={n:0,hit:0,days:0,out:0});t.n++;t.hit+=s.hits;t.days+=s.hits+s.miss;t.out+=s.out});
+  ps.forEach(p=>{const s=scorePred(p,D.dmap,D.todayN);if(!s.scored)return;
+    const t=tot[p.P]||(tot[p.P]={n:0,hit:0,days:0,out:0});t.n++;t.hit+=s.hits;t.days+=s.scored;t.out+=s.out});
   const span=D.todayN-D.firstN+1,base=Math.round(Object.keys(D.dmap).filter(n=>+n<=D.todayN).length/span*100);
   const sums=Object.keys(tot).sort((a,b)=>a-b).map(P=>{const t=tot[P];
-    return P+"-day: "+t.hit+" of "+t.days+" predicted days hit ("+Math.round(t.hit/t.days*100)+"%), "+t.out+" attack day"+(t.out===1?"":"s")+" outside, over "+t.n+" prediction"+(t.n===1?"":"s")+"."}).join(" ");
+    return P+"-day: "+t.hit+" of "+t.days+" predicted days so far hit ("+Math.round(t.hit/t.days*100)+"%), "+t.out+" attack day"+(t.out===1?"":"s")+" outside, over "+t.n+" prediction"+(t.n===1?"":"s")+"."}).join(" ");
   return '<p class="pnote">Newest first. Kept on this device only. '+(sums?sums+" ":"")+
       "For comparison, "+base+"% of days since "+dmy(dateOfN(D.firstN))+" were attack days, so blind guessing would hit about that often.</p>"+
     '<div class="dl">'+ps.map(p=>{
       const s=scorePred(p,D.dmap,D.todayN),ds=p.days.map(dnumK);
-      return '<div class="dl-row"><div><div class="dl-n">'+p.P+"-day · "+fmtSpan(ds[0],ds[ds.length-1])+"</div>"+
+      return '<div class="dl-row"><div><div class="dl-n">'+p.P+"-day · "+fmtDays(ds)+"</div>"+
         '<div class="dl-s">Locked '+dShort(dnumK(p.lockedDay))+" "+monOf(dnumK(p.lockedDay))+" · "+esc(p.window)+"</div></div>"+
-        (s.done
-          ?'<div class="dl-t">'+s.hits+" hit · "+s.miss+" miss<small>"+s.out+" outside"+(s.final?"":", so far")+"</small></div>"
-          :'<div class="dl-t wait">waiting<small>scores after '+dShort(s.en)+" "+monOf(s.en)+"</small></div>")+"</div>"}).join("")+"</div>";
+        (s.scored
+          ?'<div class="dl-t">'+s.hits+" hit · "+s.miss+" miss<small>"+
+            (s.left?s.left+" day"+(s.left===1?"":"s")+" to come · ":"")+s.out+" outside"+(s.final?"":", so far")+"</small></div>"
+          :'<div class="dl-t wait">waiting<small>first scored after '+dShort(s.first)+" "+monOf(s.first)+"</small></div>")+"</div>"}).join("")+"</div>";
 }
 
 // days on (up) and clear days after (down) for each cluster, newest on the right
@@ -830,7 +840,7 @@ function cyclesHtml(all,cl){
 let cyPh=0; // display-only rotation of the cycle finder's columns; back to 0 when the length changes
 function renderCyc(D,P){
   const f=D.fits.find(x=>x.P===P),pct=v=>Math.round(v*100)+"%",beat=f.share>f.chance,an=P===8||P===11?"an ":"a ";
-  const pred=nextWin(D,P,f.best.at),locked=openPred(P,D.todayN);
+  const pred=predDays(D,P,f.best.at),locked=openPred(P,D.todayN);
   document.getElementById("cyBox").innerHTML=
     '<div class="cystep"><button type="button" class="ob" data-cy="-1" aria-label="Shorter cycle"'+(P<=CYMIN?" disabled":"")+">&minus;</button>"+
       "<b>"+P+' days</b><button type="button" class="ob" data-cy="1" aria-label="Longer cycle"'+(P>=CYMAX?" disabled":"")+">+</button>"+
@@ -847,10 +857,12 @@ function renderCyc(D,P){
       (beat?"So "+an+P+"-day rhythm stands out from chance.":"So at this much data "+an+P+"-day rhythm does not stand out from chance.")+
       (D.groups.length<8?" With only "+D.groups.length+" clusters, treat that as a hint either way.":"")+
       (D.trimmed?" Uses the last "+(CYDAYS/7)+" weeks.":"")+"</p>"+
-    '<p class="pnote">If this '+P+"-day rhythm is real, next cluster: <b>"+fmtSpan(pred[0],pred[CW-1])+"</b>.</p>"+
+    '<p class="pnote">If this '+P+"-day rhythm is real, next predicted: <b>"+fmtDays(pred)+"</b>. "+
+      (pred.length>CW?"That's the rest of the window in progress, never today, then the next full one."
+        :"Today isn't part-way through a window, so that's the next full one.")+"</p>"+
     (locked
       ?'<p class="pnote">'+P+"-day prediction locked on "+dShort(dnumK(locked.lockedDay))+" "+monOf(dnumK(locked.lockedDay))+" for "+
-        fmtSpan(dnumK(locked.days[0]),dnumK(locked.days[CW-1]))+". It scores once those days have passed; see Predictions below.</p>"
+        fmtDays(locked.days.map(dnumK))+". Each day is scored once it has passed; see Predictions below.</p>"
       :'<div style="margin:4px 0 8px"><button type="button" class="ob" id="cyLock" style="color:var(--fg)">Lock this prediction</button></div>'+
         '<p class="pnote">Locking saves these dates as they stand now, to be scored against what actually happens. You can hold one for each cycle length at a time, so 7 and 8 can run side by side.</p>')+
     '<div class="ptitle">Which cycle length fits</div>'+
@@ -868,7 +880,7 @@ function wireCycles(D){
       if(p!==getCyc())cyPh=0;setCyc(p);renderCyc(D,p);return}
     if(ph){const P=getCyc();cyPh=(cyPh+ +ph.dataset.ph+P)%P;renderCyc(D,P);return}
     if(e.target.closest("#cyLock")){
-      const P=getCyc(),f=D.fits.find(x=>x.P===P),days=nextWin(D,P,f.best.at);
+      const P=getCyc(),f=D.fits.find(x=>x.P===P),days=predDays(D,P,f.best.at);
       if(openPred(P,D.todayN))return;
       const ok=addPred({id:uid(),P:P,days:days.map(keyOfN),lockedAt:Date.now(),lockedDay:keyOfN(D.todayN),
         window:winLabel(P,D.epoch,f.best.at),share:Math.round(f.share*100),chance:Math.round(f.chance*100)});
