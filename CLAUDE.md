@@ -30,7 +30,16 @@ chart palette is the one exception, and uses validated non-blue slots.
 
 An append-only event log. One row per thing that happened, never edited.
 Event types: `attack start`, `attack end`, `attack ended, not yet scored`,
-`signal`, `dose`, `dose outcome`, `postdrome`, `reading`.
+`signal`, `dose`, `dose outcome`, `postdrome`, `reading`, `reading edit`.
+
+`reading edit` corrects a BP reading (Edit, under Show the numbers on the BP
+chart). Like `dose outcome` it needs no `Code.gs` change: it carries the
+*whole* corrected reading in the usual Systolic/Diastolic/Pulse/Dizzy/Note
+columns, with **Started** = the original reading's timestamp. The app matches
+it by time (within 2s) and the latest wins; a blank Pulse or Note means
+cleared. The original `reading` row is never touched, so the Log sheet itself
+still shows the old numbers. Undo appends another edit restoring the old
+values. The time of a reading can't be edited.
 
 `dose outcome` records whether a dose helped. It reuses existing columns on
 purpose, so it needs no change to `Code.gs` and no redeploy: Drug, Drug class,

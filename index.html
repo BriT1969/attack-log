@@ -355,7 +355,7 @@ const Y=v=>String(v||"").trim()==="Y";
 const T=v=>v?Date.parse(v):null;
 function rebuild(rows){
   const N={attacks:{},signals:{},doses:{},readings:{}};
-  const outs=[],posts=[];
+  const outs=[],posts=[],redits=[];
   rows.forEach((r,i)=>{
     const at=T(r[C.ts]); if(!at)return;
     const ev=String(r[C.event]||"");
@@ -388,6 +388,9 @@ function rebuild(rows){
     }else if(ev==="reading"){
       N.readings["r"+i]={id:"r"+i,at:at,sys:+r[C.sys]||0,dia:+r[C.dia]||0,
         pulse:+r[C.pulse]||null,orthostatic:Y(r[C.dizzy]),note:r[C.note]||""};
+    }else if(ev==="reading edit"){
+      redits.push({started:T(r[C.started]),sys:+r[C.sys]||0,dia:+r[C.dia]||0,
+        pulse:+r[C.pulse]||null,orthostatic:Y(r[C.dizzy]),note:String(r[C.note]||"")});
     }
   });
   // keep anything still waiting to be sent
@@ -403,6 +406,10 @@ function rebuild(rows){
   posts.forEach(applyPost);
   outbox.filter(e=>e.event==="postdrome").forEach(e=>applyPost({id:String(e.attackId||""),at:e.at,sev:e.type||"",
     signs:String(e.signs||"").split(" / ").filter(Boolean),len:e.note||""}));
+  // a reading edit points at its reading by time (Started), like a dose outcome; the latest wins
+  outbox.filter(e=>e.event==="reading edit").forEach(e=>redits.push({started:e.started,sys:+e.sys||0,dia:+e.dia||0,
+    pulse:+e.pulse||null,orthostatic:e.orthostatic===true,note:e.note||""}));
+  redits.forEach(e=>applyEdit(Object.values(N.readings),e));
   S=N;saveLocal();
 }
 async function pullAll(){
@@ -1135,6 +1142,43 @@ function medSheet(){
     toast(d+" logged",()=>{drop("doses",r.id);medRefresh()});
   };
 }
+/* a reading is never rewritten in the Log: an edit is its own row ("reading edit")
+   carrying the whole corrected reading, Started = the original reading's time */
+function applyEdit(list,e){
+  const r=list.find(x=>e.started&&Math.abs(x.at-e.started)<2000);
+  if(r&&e.sys&&e.dia)Object.assign(r,{sys:e.sys,dia:e.dia,pulse:e.pulse||null,orthostatic:!!e.orthostatic,note:e.note||"",edited:true});
+}
+function saveReadingEdit(r,v){
+  applyEdit([r],Object.assign({started:r.at},v));put("readings",r);
+  emit({event:"reading edit",at:Date.now(),started:r.at,sys:r.sys,dia:r.dia,pulse:r.pulse||"",
+    orthostatic:r.orthostatic,note:r.note},null);
+}
+function bpEditSheet(id){
+  const back=()=>chartSheet({show:true,focus:id});
+  const r=S.readings[id];if(!r)return back();
+  const was={sys:r.sys,dia:r.dia,pulse:r.pulse,orthostatic:r.orthostatic,note:r.note||""};
+  openSheet('<div class="sheet-h"><h3>Edit reading</h3><button class="lnk" id="x">Cancel</button></div>'+
+    '<p class="sheet-note">Taken '+dmy(r.at)+" at "+hhmm(r.at)+". The original stays in the Log; the correction is added after it and wins.</p>"+
+    '<div class="field"><div class="row3">'+
+      '<div><label for="sys">Systolic</label><input type="number" inputmode="numeric" id="sys" value="'+r.sys+'"></div>'+
+      '<div><label for="dia">Diastolic</label><input type="number" inputmode="numeric" id="dia" value="'+r.dia+'"></div>'+
+      '<div><label for="pul">Pulse</label><input type="number" inputmode="numeric" id="pul" value="'+(r.pulse||"")+'"></div>'+
+    "</div></div>"+
+    '<div class="field"><label>Anything else</label>'+chipRow("ortho",["Dizzy on standing"],true)+"</div>"+
+    '<div class="field"><label>Note</label><input type="text" id="bn" placeholder="optional" value="'+esc(r.note||"")+'"></div>'+
+    '<div class="actions"><button class="big" id="go">Save changes</button></div>');
+  if(r.orthostatic)sheet.querySelector('[data-chips="ortho"] .chip').setAttribute("aria-pressed","true");
+  document.getElementById("x").onclick=back;
+  document.getElementById("go").onclick=()=>{
+    const sys=+document.getElementById("sys").value,dia=+document.getElementById("dia").value,pul=+document.getElementById("pul").value;
+    if(!sys||!dia){toast("Need systolic and diastolic");return}
+    const v={sys:sys,dia:dia,pulse:pul||null,orthostatic:picked("ortho").length>0,note:document.getElementById("bn").value.trim()};
+    if(v.sys===was.sys&&v.dia===was.dia&&v.pulse===(was.pulse||null)&&v.orthostatic===!!was.orthostatic&&v.note===was.note){back();return}
+    saveReadingEdit(r,v);back();
+    toast("Changed to "+sys+"/"+dia,()=>{saveReadingEdit(r,was);
+      const b=document.getElementById("tblBox");if(!sheet.hidden&&b&&!b.hidden)back()});
+  };
+}
 function bpSheet(){
   openSheet('<div class="sheet-h"><h3>Blood pressure</h3><button class="lnk" id="x">Close</button></div>'+
     '<p class="sheet-note">Sit still for a few minutes first, arm supported at heart height.</p>'+
@@ -1391,7 +1435,8 @@ function sx(t,t0,t1,w){return PAD.l+(t-t0)/(t1-t0)*w}
 function sy(v,lo,hi,top,h){return top+(hi-v)/(hi-lo)*h}
 function esc2(s){return esc(s)}
 
-function chartSheet(){
+function chartSheet(opt){
+  opt=opt&&opt.show?opt:{};
   const now=Date.now(), t0=now-30*DAY, t1=now;
   const rs=live("readings").filter(r=>r.at>=t0&&r.sys&&r.dia).sort((a,b)=>a.at-b.at);
   const atk=live("attacks").filter(a=>a.startedAt>=t0-DAY);
@@ -1408,8 +1453,8 @@ function chartSheet(){
   openSheet('<div class="sheet-h"><h3>Blood pressure</h3><button class="lnk" id="x">Close</button></div>'+
     '<p class="sheet-note">'+rs.length+" readings over 30 days. Shaded bands are days with an attack.</p>"+
     '<div class="stats" style="margin-bottom:4px">'+
-      stat(avg(am,"sys")+"/"+avg(am,"dia"),"morning average ("+am.length+")")+
-      stat(avg(pm,"sys")+"/"+avg(pm,"dia"),"evening average ("+pm.length+")")+
+      stat(am.length?avg(am,"sys")+"/"+avg(am,"dia"):"–","morning average ("+am.length+")")+
+      stat(pm.length?avg(pm,"sys")+"/"+avg(pm,"dia"):"–","evening average ("+pm.length+")")+
     "</div>"+
     '<div class="ctitle">mmHg</div><div class="readout" id="ro">Tap the chart to read a point</div>'+bp+
     '<div class="key"><span><i style="background:var(--sys)"></i>Systolic</span>'+
@@ -1426,12 +1471,17 @@ function chartSheet(){
     const b=document.getElementById("tblBox");
     if(!b.hidden){b.hidden=true;document.getElementById("tbl").textContent="Show the numbers";return}
     b.innerHTML='<div class="feed" style="margin-top:12px">'+rs.slice().reverse().map(r=>
-      '<div class="ev"><time>'+dmy(r.at)+"</time>"+
+      '<div class="ev" data-rid="'+esc(r.id)+'"><time>'+dmy(r.at)+"</time>"+
       '<div class="ev-main"><div class="ev-t">'+r.sys+"/"+r.dia+(r.pulse?" · "+r.pulse+" bpm":"")+"</div>"+
-      '<div class="ev-d">'+hhmm(r.at)+(r.orthostatic?" · dizzy on standing":"")+(r.note?" · "+esc2(r.note):"")+"</div></div></div>").join("")+"</div>";
+      '<div class="ev-d">'+hhmm(r.at)+(r.orthostatic?" · dizzy on standing":"")+(r.note?" · "+esc2(r.note):"")+(r.edited?" · edited":"")+"</div></div>"+
+      '<button class="lnk" data-edit="'+esc(r.id)+'">Edit</button></div>').join("")+"</div>";
     b.hidden=false;document.getElementById("tbl").textContent="Hide the numbers";
   };
+  document.getElementById("tblBox").onclick=e=>{const k=e.target.closest("[data-edit]");if(k)bpEditSheet(k.dataset.edit)};
   wireReadout(rs,t0,t1);
+  if(opt.show){document.getElementById("tbl").onclick();
+    const row=opt.focus&&[...sheet.querySelectorAll("[data-rid]")].find(x=>x.dataset.rid===opt.focus);
+    if(row)row.scrollIntoView({block:"center"});}
 }
 function stat(n,l){return '<div class="stat"><div class="n">'+n+'</div><div class="l">'+l+"</div></div>"}
 
