@@ -149,9 +149,6 @@ baseline.
 
 ## Known issues
 
-- **"Drooping or puffy lid" is dead.** It is in the `AUTO` array and can be
-  ticked, but `saveScore()` only emits `eye` and `nose`, and the Log has no
-  column for it. Either add a column (at the end) or drop the option.
 - Four of the imported October attacks have end times that were inferred,
   not measured; where Lee had recorded Attack hours himself, his number was
   used. The 17 Oct evening attack's end time was a guess and flagged in its
