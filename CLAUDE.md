@@ -137,10 +137,12 @@ Once 15 attacks have both a logged value and an estimate, Patterns compares
 them; under 2 in 3 exact agreement puts a warning under the cycle grid. Do
 not backfill severity from memory.
 
-The cycle grid shades each day by its worst attack: three lightness steps of
-one ember (`C_SEV`, validated as an ordinal ramp against `--bg`), with the
-floor lifted so severity 1 stays clear of the empty cell. Unknown severity is
-an outline. The column counts underneath still count attack days.
+The cycle grid shades each day by its worst attack: yellow / orange / red
+(`C_SEV`). Lee chose that on 21 Dec over three steps of one ember, which were
+too close to tell apart at cell size. Validated against `--bg` for CVD and
+normal-vision separation; yellow is above the dark band and red is 2.8:1, so
+the legend and tap readout carry the number. Today's outline is `--fg`, as
+amber vanished on a yellow cell. Unknown severity is an outline. The column counts underneath still count attack days.
 
 Build-up (`buildUp()`): do severity 1 onsets gather in the 3 days before a
 severity 3 onset? By attack: a mild attack still running when the bad one
