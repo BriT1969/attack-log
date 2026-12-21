@@ -691,12 +691,12 @@ const WD=["Sun","Mon","Tue","Wed","Thu","Fri","Sat"];
 // checked with the dataviz validator against --bg: ember for attack days, a grey
 // for clear days that stays apart from it under colour-blind simulation
 const C_ON="#d2664a",C_OFF="#5a4e44",C_EMPTY="#272019";
-// severity on the cycle grid: three lightness steps of the same ember, so it reads
-// as more of the same thing, not a different kind. Validated as an ordinal ramp
-// against --bg (OKLCH L 0.44 / 0.565 / 0.69, one hue, gaps 0.06+); severity 1 sits
-// 0.19 L above the clear cell, so a mild day can't be mistaken for no attack.
-// The floor was lifted for that rather than darkening the clear cell.
-const C_SEV=[null,"#7e3d2c","#b5563d","#e87557"];
+// severity on the cycle grid: yellow, orange, red. Lee's choice over three steps
+// of one ember, which didn't separate enough at cell size. Checked with the dataviz
+// validator against --bg: adjacent pairs pass for colour-blind (deutan ΔE 16+) and
+// normal vision (17+). Known limits: yellow is brighter than the dark-mode band,
+// and red is 2.8:1 on --bg, so the tap readout and legend carry the number too.
+const C_SEV=[null,"#e2c445","#e06a24","#ae2a2c"];
 function getCyc(){try{const n=+localStorage.getItem(CYCKEY);return n>=CYMIN&&n<=CYMAX?n:7}catch(e){return 7}}
 function setCyc(n){try{localStorage.setItem(CYCKEY,String(n))}catch(e){}}
 // seeded, so the chance figure doesn't wobble each time the page opens
@@ -850,7 +850,7 @@ function foldSvg(D,P,f,ph,pred){
       // severity unknown (an attack still running, not scored): an ember outline on the clear fill
       const sv=D.dmap[n]?D.dsev[n].v:0,unk=D.dmap[n]&&!sv;
       s+='<rect data-n="'+n+'" x="'+(x(col)+(unk?.75:0))+'" y="'+(y(r)+(unk?.75:0))+'" width="'+(c-(unk?1.5:0))+'" height="'+(ch-(unk?1.5:0))+'" rx="3" fill="'+(sv?C_SEV[sv]:C_EMPTY)+'"'+
-        (n===D.todayN?' stroke="var(--amber)" stroke-width="1.5"':unk?' stroke="'+C_ON+'" stroke-width="1.5"':"")+"/>"+wl(sv>=2?"#1a0d08":sv?"var(--fg)":"var(--dim-2)")}
+        (n===D.todayN?' stroke="var(--fg)" stroke-width="1.5"':unk?' stroke="'+C_ON+'" stroke-width="1.5"':"")+"/>"+wl(sv===3?"var(--fg)":sv?"#1a0d08":"var(--dim-2)")}
   }
   const mx=Math.max(1,...f.counts),base=HY+HH-12,bw=Math.min(16,c-6);
   for(let col=0;col<P;col++){const v=f.counts[cyc(col)],h=v/mx*(HH-24);
@@ -920,7 +920,7 @@ function renderCyc(D,P){
     '<div class="key">'+[1,2,3].map(v=>'<span><i style="background:'+C_SEV[v]+'"></i>Severity '+v+"</span>").join("")+
       (Object.keys(D.dsev).some(n=>!D.dsev[n].v)?'<span><i style="background:'+C_EMPTY+';box-shadow:inset 0 0 0 1.5px '+C_ON+'"></i>Not known yet</span>':"")+
       '<span><i style="background:'+C_EMPTY+'"></i>Clear</span>'+
-      '<span><i style="background:'+C_EMPTY+';box-shadow:inset 0 0 0 1.5px var(--amber)"></i>Today</span>'+
+      '<span><i style="background:'+C_EMPTY+';box-shadow:inset 0 0 0 1.5px var(--fg)"></i>Today</span>'+
       '<span><i style="background:none;border:1.5px dashed '+C_ON+'"></i>Predicted</span>'+
       '<span><i style="background:var(--amber);opacity:.35"></i>Busiest '+CW+" days</span></div>"+
     sevNote(D)+
