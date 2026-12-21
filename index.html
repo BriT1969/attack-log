@@ -355,7 +355,7 @@ const Y=v=>String(v||"").trim()==="Y";
 const T=v=>v?Date.parse(v):null;
 function rebuild(rows){
   const N={attacks:{},signals:{},doses:{},readings:{}};
-  const outs=[],posts=[],redits=[];
+  const outs=[],posts=[],redits=[],sevs=[];
   rows.forEach((r,i)=>{
     const at=T(r[C.ts]); if(!at)return;
     const ev=String(r[C.event]||"");
@@ -385,6 +385,8 @@ function rebuild(rows){
     }else if(ev==="postdrome"){
       posts.push({id:String(r[C.attackId]||""),at:at,sev:String(r[C.type]||""),
         signs:String(r[C.signs]||"").split(" / ").filter(Boolean),len:String(r[C.note]||"")});
+    }else if(ev==="severity"){
+      sevs.push({id:String(r[C.attackId]||""),v:+r[C.type]||null});
     }else if(ev==="reading"){
       N.readings["r"+i]={id:"r"+i,at:at,sys:+r[C.sys]||0,dia:+r[C.dia]||0,
         pulse:+r[C.pulse]||null,orthostatic:Y(r[C.dizzy]),note:r[C.note]||""};
@@ -406,6 +408,11 @@ function rebuild(rows){
   posts.forEach(applyPost);
   outbox.filter(e=>e.event==="postdrome").forEach(e=>applyPost({id:String(e.attackId||""),at:e.at,sev:e.type||"",
     signs:String(e.signs||"").split(" / ").filter(Boolean),len:e.note||""}));
+  // a severity row points at its attack by id; the latest wins, outbox included.
+  // A blank Type clears it, which puts the attack back on the estimate.
+  const applySev=x=>{const a=N.attacks[x.id];if(a)a.sev=x.v>=1&&x.v<=3?x.v:null};
+  sevs.forEach(applySev);
+  outbox.filter(e=>e.event==="severity").forEach(e=>applySev({id:String(e.attackId||""),v:+e.type||null}));
   // a reading edit points at its reading by time (Started), like a dose outcome; the latest wins
   outbox.filter(e=>e.event==="reading edit").forEach(e=>redits.push({started:e.started,sys:+e.sys||0,dia:+e.dia||0,
     pulse:+e.pulse||null,orthostatic:e.orthostatic===true,note:e.note||""}));
@@ -448,6 +455,39 @@ function score(a){
   else if(idm>=2||pnd>=4)v="Migraine likely";
   else if(idm===0&&pnd<=1&&!s.worseMove)v="Tension-type likely";
   return{id:idm,pound:pnd,verdict:v};
+}
+
+/* ---------- severity ----------
+   1-3, anchored to what you did, not to a feeling: a 0-10 scale drifts over the
+   years and the drift reads as a trend. A logged value always wins. Without one,
+   a proxy is worked out at runtime from fields already in the Log and never
+   written back, so the Log holds only what was recorded. */
+const SEV=[[1,"Noticed it, carried on"],[2,"Took something, worked round it"],[3,"Stopped me: lay down or cancelled"]];
+const sevWord=v=>{const x=SEV.find(s=>s[0]===v);return x?x[1]:""};
+// Proxy points: triptan +2, any other analgesic +1 (Sudafed and Other are not
+// counted); Stopped what I was doing +2; 12h or more +2, 4-12h +1. Out of 6, banded
+// 0-1 / 2-3 / 4-6. A term with no data (no end time, not scored yet) is skipped,
+// not counted as 0, and the score is out of 4 and banded 0-1 / 2 / 3-4. Meds alone
+// (out of 2) is too little to call, so that returns null.
+function sevProxy(a){
+  const ds=attackExtras(a).doses;
+  let pts=ds.some(d=>CLASS[d.drug]==="triptan")?2:ds.some(d=>CLASS[d.drug])?1:0,max=2;
+  if(a.scored){max+=2;if((a.symptoms||{}).stopped)pts+=2}
+  if(a.endedAt&&a.endedAt>=a.startedAt){max+=2;const h=hours(a);pts+=h>=12?2:h>=4?1:0}
+  if(max<4)return null;
+  return max===6?(pts<=1?1:pts<=3?2:3):(pts<=1?1:pts===2?2:3);
+}
+function sevOf(a){return a.sev?{v:a.sev,logged:true}:{v:sevProxy(a),logged:false}}
+function sevLabel(a){const s=sevOf(a);return s.v?"Severity "+s.v+(s.logged?"":", estimated"):"Severity unknown"}
+// Once there are SEV_CHECK attacks with a logged severity, compare them with the
+// proxy. If fewer than 2 in 3 agree exactly, the estimated history is mostly
+// measuring medication habits, and the cycle grid says so.
+const SEV_CHECK=15;
+function sevCheck(all){
+  const p=all.filter(a=>a.sev).map(a=>[a.sev,sevProxy(a)]).filter(x=>x[1]);
+  const agree=p.filter(x=>x[0]===x[1]).length,near=p.filter(x=>Math.abs(x[0]-x[1])<=1).length;
+  return{n:p.length,agree:agree,near:near,ready:p.length>=SEV_CHECK,bad:p.length>=SEV_CHECK&&agree/p.length<2/3,
+    up:p.filter(x=>x[1]>x[0]).length,down:p.filter(x=>x[1]<x[0]).length};
 }
 function windows(){
   const now=Date.now(),from=now-30*DAY,set={triptan:new Set(),combo:new Set(),simple:new Set(),any:new Set()};
@@ -651,6 +691,12 @@ const WD=["Sun","Mon","Tue","Wed","Thu","Fri","Sat"];
 // checked with the dataviz validator against --bg: ember for attack days, a grey
 // for clear days that stays apart from it under colour-blind simulation
 const C_ON="#d2664a",C_OFF="#5a4e44",C_EMPTY="#272019";
+// severity on the cycle grid: three lightness steps of the same ember, so it reads
+// as more of the same thing, not a different kind. Validated as an ordinal ramp
+// against --bg (OKLCH L 0.44 / 0.565 / 0.69, one hue, gaps 0.06+); severity 1 sits
+// 0.19 L above the clear cell, so a mild day can't be mistaken for no attack.
+// The floor was lifted for that rather than darkening the clear cell.
+const C_SEV=[null,"#7e3d2c","#b5563d","#e87557"];
 function getCyc(){try{const n=+localStorage.getItem(CYCKEY);return n>=CYMIN&&n<=CYMAX?n:7}catch(e){return 7}}
 function setCyc(n){try{localStorage.setItem(CYCKEY,String(n))}catch(e){}}
 // seeded, so the chance figure doesn't wobble each time the page opens
@@ -678,14 +724,17 @@ function cycFit(ns,groups,P,epoch,todayN){
   return{P:P,counts:counts,best:best,N:N,share:N?best.n/N:0,chance:sh[Math.floor(sh.length*.95)]};
 }
 function cycData(all){
-  const dmap={};all.forEach(a=>{const n=dnumK(dayKey(a.startedAt));dmap[n]=(dmap[n]||0)+1});
+  const dmap={},dsev={};all.forEach(a=>{const n=dnumK(dayKey(a.startedAt));dmap[n]=(dmap[n]||0)+1;
+    // a day shows its worst attack; est marks a day whose shade rests on an estimate
+    const s=sevOf(a),d=dsev[n]||(dsev[n]={v:null,est:false});
+    if(s.v&&s.v>(d.v||0)){d.v=s.v;d.est=!s.logged}else if(s.v&&s.v===d.v&&!s.logged)d.est=true});
   const days=Object.keys(dmap).map(Number).sort((a,b)=>a-b);
   const todayN=dnumK(dayKey(Date.now())),firstN=days[0];
   const epoch=firstN-(wdOfN(firstN)+6)%7; // the Monday on or before the first attack day
   const from=Math.max(firstN,todayN-CYDAYS+1),ns=days.filter(n=>n>=from);
   const groups=[];ns.forEach(n=>{const g=groups[groups.length-1];if(g&&n-g[g.length-1]<=3)g.push(n);else groups.push([n])});
   const fits=[];for(let p=CYMIN;p<=CYMAX;p++)fits.push(cycFit(ns,groups,p,epoch,todayN));
-  return{dmap:dmap,todayN:todayN,firstN:firstN,epoch:epoch,from:from,groups:groups,fits:fits,trimmed:firstN<from};
+  return{dmap:dmap,dsev:dsev,check:sevCheck(all),todayN:todayN,firstN:firstN,epoch:epoch,from:from,groups:groups,fits:fits,trimmed:firstN<from};
 }
 function topRound(x,y,w,h){const r=Math.min(4,h,w/2);return "M"+x+","+(y+h)+"V"+(y+r)+"Q"+x+","+y+" "+(x+r)+","+y+"H"+(x+w-r)+"Q"+(x+w)+","+y+" "+(x+w)+","+(y+r)+"V"+(y+h)+"Z"}
 function botRound(x,y,w,h){const r=Math.min(4,h,w/2);return "M"+x+","+y+"V"+(y+h-r)+"Q"+x+","+(y+h)+" "+(x+r)+","+(y+h)+"H"+(x+w-r)+"Q"+(x+w)+","+(y+h)+" "+(x+w)+","+(y+h-r)+"V"+y+"Z"}
@@ -798,8 +847,10 @@ function foldSvg(D,P,f,ph,pred){
       if(n>D.todayN){
         if(pred.includes(n))s+='<rect data-n="'+n+'" x="'+(x(col)+.75)+'" y="'+(y(r)+.75)+'" width="'+(c-1.5)+'" height="'+(ch-1.5)+'" rx="3" fill="transparent" stroke="'+C_ON+'" stroke-width="1.5" stroke-dasharray="3 2"/>'+wl("var(--dim)");
         continue}
-      s+='<rect data-n="'+n+'" x="'+x(col)+'" y="'+y(r)+'" width="'+c+'" height="'+ch+'" rx="3" fill="'+(D.dmap[n]?C_ON:C_EMPTY)+'"'+
-        (n===D.todayN?' stroke="var(--amber)" stroke-width="1.5"':"")+"/>"+wl(D.dmap[n]?"#1a0d08":"var(--dim-2)")}
+      // severity unknown (an attack still running, not scored): an ember outline on the clear fill
+      const sv=D.dmap[n]?D.dsev[n].v:0,unk=D.dmap[n]&&!sv;
+      s+='<rect data-n="'+n+'" x="'+(x(col)+(unk?.75:0))+'" y="'+(y(r)+(unk?.75:0))+'" width="'+(c-(unk?1.5:0))+'" height="'+(ch-(unk?1.5:0))+'" rx="3" fill="'+(sv?C_SEV[sv]:C_EMPTY)+'"'+
+        (n===D.todayN?' stroke="var(--amber)" stroke-width="1.5"':unk?' stroke="'+C_ON+'" stroke-width="1.5"':"")+"/>"+wl(sv>=2?"#1a0d08":sv?"var(--fg)":"var(--dim-2)")}
   }
   const mx=Math.max(1,...f.counts),base=HY+HH-12,bw=Math.min(16,c-6);
   for(let col=0;col<P;col++){const v=f.counts[cyc(col)],h=v/mx*(HH-24);
@@ -844,6 +895,17 @@ function cyclesHtml(all,cl){
       "&#9664; &#9654; slide the columns round, so a cluster split across two rows shows in one piece. That changes the drawing only, never the numbers.</p>"+
     '<div id="cyBox"></div>';
 }
+// under the grid: how much of the shading is estimated, and the health warning
+// once logged severities show the estimate can't be trusted
+function sevNote(D){
+  const ks=Object.keys(D.dsev).filter(n=>+n>=D.from&&D.dsev[n].v),est=ks.filter(n=>D.dsev[n].est).length,k=D.check;
+  if(!ks.length)return"";
+  return '<p class="pnote" style="margin-top:8px">Shade is the worst attack that day. '+
+    (est?(est===ks.length?"All":est+" of "+ks.length)+" shaded days are <b>estimated</b> from meds, length and Stopped what I was doing, not logged. "+
+      "Treat those as a rough ordering, not a measurement. ":"Every shaded day has a logged severity. ")+"Severity section above has the detail.</p>"+
+    (k.bad?'<p class="pnote" style="color:var(--amber)">Warning: of '+k.n+" attacks with a logged severity, the estimate matched only "+k.agree+
+      ". So estimated days mostly show medication habits, not how bad it was. Read the older shading with that in mind.</p>":"");
+}
 let cyPh=0; // display-only rotation of the cycle finder's columns; back to 0 when the length changes
 function renderCyc(D,P){
   const f=D.fits.find(x=>x.P===P),pct=v=>Math.round(v*100)+"%",beat=f.share>f.chance,an=P===8||P===11?"an ":"a ";
@@ -855,10 +917,13 @@ function renderCyc(D,P){
       '<button type="button" class="ob" data-ph="-1" aria-label="Shift columns right">&#9654;</button></span></div>'+
     '<div class="readout" id="cyRo">Tap a day</div>'+
     foldSvg(D,P,f,cyPh,pred)+
-    '<div class="key"><span><i style="background:'+C_ON+'"></i>Attack day</span><span><i style="background:'+C_EMPTY+'"></i>Clear</span>'+
+    '<div class="key">'+[1,2,3].map(v=>'<span><i style="background:'+C_SEV[v]+'"></i>Severity '+v+"</span>").join("")+
+      (Object.keys(D.dsev).some(n=>!D.dsev[n].v)?'<span><i style="background:'+C_EMPTY+';box-shadow:inset 0 0 0 1.5px '+C_ON+'"></i>Not known yet</span>':"")+
+      '<span><i style="background:'+C_EMPTY+'"></i>Clear</span>'+
       '<span><i style="background:'+C_EMPTY+';box-shadow:inset 0 0 0 1.5px var(--amber)"></i>Today</span>'+
       '<span><i style="background:none;border:1.5px dashed '+C_ON+'"></i>Predicted</span>'+
       '<span><i style="background:var(--amber);opacity:.35"></i>Busiest '+CW+" days</span></div>"+
+    sevNote(D)+
     '<p class="pnote" style="margin-top:10px">Busiest '+CW+" days ("+winLabel(P,D.epoch,f.best.at)+"): "+f.best.n+" of "+f.N+" attack days, "+pct(f.share)+
       ". Dropped at random points in the cycle, the same clusters would put "+pct(f.chance)+" or more there only 1 time in 20. "+
       (beat?"So "+an+P+"-day rhythm stands out from chance.":"So at this much data "+an+P+"-day rhythm does not stand out from chance.")+
@@ -896,7 +961,8 @@ function wireCycles(D){
       toast(P+"-day prediction locked");return}
     if(cel){const n=+cel.dataset.n,k=D.dmap[n]||0;
       document.getElementById("cyRo").textContent=WD[wdOfN(n)]+" "+dmy(dateOfN(n))+" · "+
-        (n>D.todayN?"predicted, if the "+getCyc()+"-day rhythm holds":k?k+" attack"+(k===1?"":"s"):"clear")}
+        (n>D.todayN?"predicted, if the "+getCyc()+"-day rhythm holds":k?k+" attack"+(k===1?"":"s")+
+          (D.dsev[n].v?", worst severity "+D.dsev[n].v+(D.dsev[n].est?" (estimated)":" (logged)"):", severity not known yet"):"clear")}
   };
   document.getElementById("ruSvg").onclick=e=>{const b=e.target.closest("[data-t]");if(b)document.getElementById("ruRo").textContent=b.dataset.t};
 }
@@ -956,6 +1022,85 @@ function postHtml(all){
     R.map(r=>'<div class="r">'+r[0]+"</div><div>"+r[1](G[0])+"</div><div>"+r[1](G[1])+"</div>").join("")+"</div>";
 }
 
+/* ---------- severity and build-up ---------- */
+function severityHtml(all){
+  const sc=all.filter(a=>a.scored),stopped=sc.filter(a=>(a.symptoms||{}).stopped).length,k=sevCheck(all);
+  const cnt=(v,lg)=>all.filter(a=>{const s=sevOf(a);return s.v===v&&s.logged===lg}).length;
+  const R=[1,2,3].map(v=>[v+" · "+sevWord(v).toLowerCase(),cnt(v,true),cnt(v,false)]);
+  const unk=all.filter(a=>!sevOf(a).v).length;
+  return '<div class="ptitle">Severity</div>'+
+    '<p class="pnote">Logged from now on, at close-out (At its worst). Attacks without one are <b>estimated</b>: '+
+      "triptan +2 or other painkiller +1, Stopped what I was doing +2, 12h or more +2 or 4 to 12h +1. Out of 6: 0-1 is 1, 2-3 is 2, 4-6 is 3. "+
+      "With no end time or not scored yet, that part is left out rather than counted as nothing, and it is out of 4 (0-1, 2, 3-4). The estimate is worked out each time and never written to the Sheet.</p>"+
+    '<div class="cmp" style="grid-template-columns:1.8fr .8fr .8fr"><div class="h"></div><div class="h">Logged</div><div class="h">Estimated</div>'+
+      R.map(r=>'<div class="r">'+r[0]+"</div><div>"+r[1]+"</div><div>"+r[2]+"</div>").join("")+
+      (unk?'<div class="r">not known yet</div><div>-</div><div>'+unk+"</div>":"")+"</div>"+
+    '<p class="pnote">Limits of the estimate. A triptan is partly about the day: one taken for an early drive or a site visit marks a working day as worse than it was. '+
+      "The three parts are not independent, as long attacks are the ones that get a tablet. It is an ordering, not a measurement. "+
+      "Stopped what I was doing is ticked on "+stopped+" of "+sc.length+" scored attacks"+
+      (sc.length&&stopped/sc.length<.25?", often because a night attack has nothing to stop, so an estimated 3 mostly needs a triptan and 12 hours or more.":".")+"</p>"+
+    '<p class="pnote">'+(k.ready
+      ?"Check against logged: the estimate matched on "+k.agree+" of "+k.n+" (within one step on "+k.near+"), higher on "+k.up+", lower on "+k.down+". "+
+        (k.bad?'<span style="color:var(--amber)">Under 2 in 3, so the estimated history is mostly measuring medication habits.</span>':"That's 2 in 3 or better, so the estimated history is usable as a rough guide.")
+      :"Check against logged: "+k.n+" of "+SEV_CHECK+" attacks with both a logged severity and an estimate so far. At "+SEV_CHECK+" the two are compared here, to see whether the estimated history can be trusted.")+"</p>";
+}
+
+/* Build-up test: do mild attacks gather in the days before a bad one? About 40% of
+   days are attack days, so almost any bad attack has one nearby by chance; only the
+   gap against the baseline means anything. By attack, not calendar day: a mild one
+   still running when the bad one began is the same episode and is left out.
+   Headline is the combined 1-3 day window, chosen in advance; the per-lag rows are
+   description only, as testing three lags at 1 in 20 gives about a 1 in 7 false hit. */
+const BU_MIN=10,BU_RUNS=2000,BU_LAG=3;
+function buildUp(all){
+  const S3=all.filter(a=>sevOf(a).v===3),low=all.filter(a=>sevOf(a).v===1);
+  const r={n3:S3.length,est3:S3.filter(a=>!a.sev).length,n1:low.length};
+  if(S3.length<BU_MIN||!low.length)return r;
+  const dn=a=>dnumK(dayKey(a.startedAt)),sN=new Set(S3.map(dn));
+  const keep=low.filter(l=>!S3.some(s=>l.startedAt<s.startedAt&&l.endedAt>=s.startedAt));
+  r.dropped=low.length-keep.length;
+  const first=dn(all[0]),todayN=dnumK(dayKey(Date.now())),D=[];
+  for(let n=first;n<=todayN;n++)if(!sN.has(n))D.push(n); // severe days held fixed, out of the pool
+  const L=new Set(keep.map(dn)),obsL=D.map(n=>L.has(n));
+  const near=(n,k)=>sN.has(n+k);
+  const inWin=D.map(n=>{for(let k=1;k<=BU_LAG;k++)if(near(n,k))return true;return false});
+  const rate=(mask,sel)=>{let a=0,b=0;for(let i=0;i<D.length;i++)if(sel[i]){b++;if(mask[i])a++}return{hit:a,days:b,r:b?a/b:0}};
+  const out=inWin.map(x=>!x);
+  const diff=m=>rate(m,inWin).r-rate(m,out).r;
+  r.win=rate(obsL,inWin);r.base=rate(obsL,out);r.gap=r.win.r-r.base.r;r.m=obsL.filter(Boolean).length;
+  r.lags=[];for(let k=1;k<=BU_LAG;k++)r.lags.push({k:k,before:rate(obsL,D.map(n=>near(n,k))),after:rate(obsL,D.map(n=>near(n,-k)))});
+  // shuffle the mild onsets among the non-severe days, same count, seeded so it doesn't wobble
+  const rnd=rng(4242),idx=D.map((_,i)=>i);let ge=0;
+  for(let t=0;t<BU_RUNS;t++){
+    for(let i=0;i<r.m;i++){const j=i+Math.floor(rnd()*(idx.length-i));const x=idx[i];idx[i]=idx[j];idx[j]=x}
+    const m=Array(D.length).fill(false);for(let i=0;i<r.m;i++)m[idx[i]]=true;
+    if(diff(m)>=r.gap-1e-12)ge++;
+  }
+  r.p=(ge+1)/(BU_RUNS+1);
+  return r;
+}
+function buildUpHtml(all){
+  const b=buildUp(all),pc=v=>Math.round(v*100)+"%";
+  const dn=a=>dnumK(dayKey(a.startedAt)),span=dnumK(dayKey(Date.now()))-dn(all[0])+1,share=new Set(all.map(dn)).size/span;
+  const head='<div class="ptitle">Build-up before a bad attack</div>'+
+    '<p class="pnote">Do severity 1 attacks gather in the '+BU_LAG+" days before a severity 3? About "+pc(share)+" of days are attack days, so almost any bad attack has a mild one near it by chance. Only the gap against the other days counts.</p>";
+  if(b.n3<BU_MIN||!b.n1)return head+'<p class="pnote">Built on '+b.n3+" severity 3 attack"+(b.n3===1?"":"s")+(b.est3?" ("+b.est3+" estimated)":"")+
+    " and "+b.n1+" severity 1. It needs about "+BU_MIN+" bad attacks before it can tell anything from noise, so no percentage is shown yet.</p>";
+  const row=(l,x)=>'<div class="r">'+l+"</div><div>"+pc(x.r)+"</div><div>"+x.hit+"/"+x.days+"</div>";
+  return head+
+    '<p class="pnote">In the '+BU_LAG+" days before a bad attack, <b>"+pc(b.win.r)+"</b> of days had a mild one start, against <b>"+pc(b.base.r)+"</b> of all other days. "+
+      "Shuffling the "+b.m+" mild onsets among the days "+BU_RUNS.toLocaleString("en-GB")+" times gives a gap that big or bigger "+(b.p<.001?"under 0.1%":pc(b.p))+" of the time. "+
+      (b.p<.05?"So the build-up stands out from chance.":"So it does not stand out from chance.")+
+      " Built on "+b.n3+" bad attacks"+(b.est3?", "+b.est3+" of them estimated":"")+"."+
+      (b.dropped?" "+b.dropped+" mild attack"+(b.dropped===1?" was":"s were")+" still running when a bad one began, so counted as part of it and left out.":"")+"</p>"+
+    '<div class="cmp" style="grid-template-columns:1.6fr .8fr .8fr"><div class="h"></div><div class="h">Mild start</div><div class="h">Days</div>'+
+      row("All "+BU_LAG+" days before",b.win)+row("All other days",b.base)+
+      b.lags.map(l=>row(l.k+" day"+(l.k===1?"":"s")+" before",l.before)).join("")+
+      b.lags.map(l=>row(l.k+" day"+(l.k===1?"":"s")+" after",l.after)).join("")+"</div>"+
+    '<p class="pnote">Only the first line against the second is the test. The rest is description. A real build-up should be strongest 1 to 2 days before and fade by 3. '+
+      "If the days after look as high as the days before, attacks are just clustering, not building up.</p>";
+}
+
 function patternsSheet(){
   const all=live("attacks").sort((x,y)=>x.startedAt-y.startedAt);
   const closed=all.filter(a=>a.endedAt&&a.endedAt>a.startedAt);
@@ -1004,7 +1149,7 @@ function patternsSheet(){
     '<div class="ptitle">How long they last</div><p class="pnote">Hours.</p>'+hist(dc,B.map(b=>b[2]))+
     '<div class="field" style="margin-top:14px"><label for="bedt">Usual bedtime (optional)</label>'+
       '<input type="time" id="bedt" value="'+esc(bed)+'"></div>'+bedHtml+
-    nightDayHtml(all)+medsWorkedHtml()+postHtml(all)+cyclesHtml(all,cl)+
+    nightDayHtml(all)+medsWorkedHtml()+postHtml(all)+severityHtml(all)+buildUpHtml(all)+cyclesHtml(all,cl)+
     '<div class="ptitle">Clusters</div>'+
     '<p class="pnote">Newest first: the numbers behind the charts above.</p>'+
     '<div class="dl">'+recent.map((c,i)=>{
@@ -1289,6 +1434,7 @@ function scoreSheet(id){
     '<p class="sheet-note">'+dmy(a.startedAt)+", "+hhmm(a.startedAt)+" · ran "+(hours(a)||0).toFixed(1)+" hours. Answer about the <b>whole</b> attack.</p>"+
     scoreFields(a)+
     '<div class="actions"><button class="big" id="go">Save</button></div>');
+  prefill(a);
   document.getElementById("x").onclick=shut;
   document.getElementById("go").onclick=()=>saveScore(a);
 }
@@ -1300,12 +1446,23 @@ function scoreFields(a){
       '<div><label for="t0">Started</label><input type="datetime-local" id="t0" value="'+toLocal(a.startedAt)+'"></div>'+
       '<div><label for="t1">Ended</label><input type="datetime-local" id="t1" value="'+toLocal(a.endedAt||Date.now())+'"></div>'+
     "</div></div>"+
+    '<div class="field"><label>At its worst</label>'+chipRow("sev",SEV.map(x=>x[1]),false)+"</div>"+
     '<div class="field"><label>Where</label>'+chipRow("side",SIDES,true)+"</div>"+
     '<div class="field"><label>At any point during it</label>'+chipRow("sym",SYMPTOMS.map(s=>s[1]),true)+"</div>"+
     '<div class="field"><label>Aura</label>'+chipRow("aura",["Visual disturbance"],true)+"</div>"+
     '<div class="field"><label>Watery eye or blocked nose</label>'+chipRow("auto",AUTO.map(x=>x[1]),true)+
       '<div style="margin-top:7px">'+chipRow("autoside",["Same side as pain","Both sides"],false)+"</div></div>"+
     '<div class="field"><label>Notes</label><textarea id="nt" placeholder="optional">'+esc(a.note||"")+"</textarea></div>";
+}
+// Edit opens with what was saved last time, so re-saving can't quietly blank it
+function prefill(a){
+  if(a.sev)press("sev",[sevWord(a.sev)]);
+  if(!a.scored)return;
+  press("side",a.side||[]);
+  press("sym",SYMPTOMS.filter(([k])=>(a.symptoms||{})[k]).map(x=>x[1]));
+  if(a.aura)press("aura",["Visual disturbance"]);
+  press("auto",AUTO.filter(([k])=>(a.autonomic||{})[k]).map(x=>x[1]));
+  if(a.autonomicSide)press("autoside",[a.autonomicSide]);
 }
 function saveScore(a){
   const sym={};SYMPTOMS.forEach(([k,l])=>{sym[k]=picked("sym").includes(l)});
@@ -1317,10 +1474,12 @@ function saveScore(a){
   a.autonomic=au;a.autonomicSide=one("autoside");
   a.note=document.getElementById("nt").value.trim();
   a.scored=true;
+  const sl=one("sev"),sv=sl?SEV.find(x=>x[1]===sl)[0]:null,sevChanged=sv!==(a.sev||null);
   const t0=fromLocal(document.getElementById("t0").value),t1=fromLocal(document.getElementById("t1").value);
   if(t0)a.startedAt=t0;
   a.endedAt=t1||a.endedAt||Date.now();
   if(a.endedAt<a.startedAt){toast("End time is before the start");return}
+  a.sev=sv;
   put("attacks",a);
   const v=score(a);
   emit({event:"attack end",at:Date.now(),attackId:a.id,started:a.startedAt,ended:a.endedAt,
@@ -1328,6 +1487,8 @@ function saveScore(a){
     throbbing:!!sym.throbbing,oneSided:!!sym.oneSided,nausea:!!sym.nausea,lightSound:!!sym.lightSound,
     stopped:!!sym.stopped,worseMove:!!sym.worseMove,eye:!!au.eye,nose:!!au.nose,
     autonomicSide:a.autonomicSide||"",note:a.note||""},a.id);
+  // its own row, reusing Type, so Code.gs needs no change. Only when it changed.
+  if(sevChanged)emit({event:"severity",at:Date.now(),attackId:a.id,started:a.startedAt,type:sv?String(sv):""},null);
   shut();toast("Saved · "+v.verdict+" (ID "+v.id+", POUND "+v.pound+")");
 }
 
@@ -1350,7 +1511,7 @@ function historySheet(){
         '<span class="verdict '+cls+'">'+v.verdict+"</span></div>"+
         '<div class="ev-d">'+(a.endedAt?(hours(a)||0).toFixed(1)+"h":"still running")+
         (a.side&&a.side.length?" · "+esc(a.side.join(", ")):"")+
-        (a.aura?" · aura":"")+"</div>"+
+        (a.aura?" · aura":"")+" · "+sevLabel(a)+"</div>"+
         (a.note?'<div class="ev-d">'+esc(a.note)+"</div>":"")+
         (()=>{const x=attackExtras(a);
           return '<div class="ev-d">Meds: '+(x.doses.length?esc(x.doses.map(doseLabel).join(" · ")):"none logged")+"</div>"+
@@ -1377,13 +1538,14 @@ function saveFile(name,text,mime){
   setTimeout(()=>{URL.revokeObjectURL(u);a.remove()},500);
 }
 function buildFiles(){
-  const aRows=[["Started","Ended","Hours","Type","Side","Aura","Throbbing","One-sided","Nausea","Light/Sound","Stopped","Worse on movement","Watery eye","Blocked nose","Autonomic side","ID Migraine","POUND","Verdict","Notes","After","After signs","After length"]];
+  const aRows=[["Started","Ended","Hours","Type","Side","Aura","Throbbing","One-sided","Nausea","Light/Sound","Stopped","Worse on movement","Watery eye","Blocked nose","Autonomic side","ID Migraine","POUND","Verdict","Notes","After","After signs","After length","Severity","Severity source"]];
   live("attacks").sort((x,y)=>x.startedAt-y.startedAt).forEach(a=>{const v=score(a),s=a.symptoms||{},au=a.autonomic||{};
     aRows.push([dayKey(a.startedAt)+" "+hhmm(a.startedAt),a.endedAt?dayKey(a.endedAt)+" "+hhmm(a.endedAt):"",
       a.endedAt?(hours(a)||0).toFixed(1):"",a.type||"",(a.side||[]).join(" / "),a.aura?"Y":"N",
       s.throbbing?"Y":"N",s.oneSided?"Y":"N",s.nausea?"Y":"N",s.lightSound?"Y":"N",s.stopped?"Y":"N",s.worseMove?"Y":"N",
       au.eye?"Y":"N",au.nose?"Y":"N",a.autonomicSide||"",v.id==null?"":v.id,v.pound==null?"":v.pound,v.verdict,a.note||"",
-      a.post?a.post.sev:"",a.post?(a.post.signs||[]).join(" / "):"",a.post?a.post.len:""]);});
+      a.post?a.post.sev:"",a.post?(a.post.signs||[]).join(" / "):"",a.post?a.post.len:"",
+      (sv=>[sv.v||"",sv.v?(sv.logged?"logged":"estimated"):""])(sevOf(a))].flat());});
   const rRows=[["Date","Time","Systolic","Diastolic","Pulse","Dizzy on standing","Note"]];
   live("readings").sort((x,y)=>x.at-y.at).forEach(r=>rRows.push([dayKey(r.at),hhmm(r.at),r.sys,r.dia,r.pulse||"",r.orthostatic?"Y":"N",r.note||""]));
   const dRows=[["Date","Time","Drug","Class","Helped"]];
