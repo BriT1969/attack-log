@@ -30,7 +30,16 @@ chart palette is the one exception, and uses validated non-blue slots.
 
 An append-only event log. One row per thing that happened, never edited.
 Event types: `attack start`, `attack end`, `attack ended, not yet scored`,
-`signal`, `dose`, `dose outcome`, `postdrome`, `reading`, `reading edit`.
+`signal`, `dose`, `dose outcome`, `postdrome`, `reading`, `reading edit`,
+`severity`.
+
+`severity` is how bad the attack was, 1–3, asked at close-out (At its worst)
+and anchored to behaviour, not feeling: 1 noticed it, carried on; 2 took
+something, worked round it; 3 stopped me, lay down or cancelled. Not 0–10,
+which drifts over years and reads as a trend. It is its own row, like
+`postdrome`, so it needs no `Code.gs` change: Attack ID, **Started** = the
+attack's start, **Type** = `1` / `2` / `3` (blank clears it). The latest wins.
+Written only when the value changes, so re-saving an attack adds no row.
 
 `reading edit` corrects a BP reading (Edit, under Show the numbers on the BP
 chart). Like `dose outcome` it needs no `Code.gs` change: it carries the
@@ -110,6 +119,39 @@ Naratriptan), combo (Paracetamol+Caffeine+Aspirin, Lemsip), simple
 (Paracetamol, Ibuprofen, Naproxen). Thresholds 10/10/15 days. The classes
 are **not independent** — the combined any-acute-med count is the one that
 matters most, and it is the number to surface.
+
+## Severity estimate and the build-up test
+
+Attacks without a logged severity get an estimate (`sevProxy()`), worked out
+at runtime and **never written to the Log**: the Log holds what was recorded,
+not what was inferred, and a logged value always wins (`sevOf()`). Points:
+triptan +2, else any analgesic in `CLASS` +1 (Sudafed and Other don't count);
+Stopped activity +2; ≥12h +2, 4–12h +1. Out of 6, banded 0–1 / 2–3 / 4–6.
+A term with no data (no end, not scored) is skipped, never scored as 0, and
+the result is out of 4, banded 0–1 / 2 / 3–4; meds alone returns null. Known
+weaknesses are stated on the page, not hidden: triptans are partly about the
+day (an early drive), the inputs aren't independent, and Stopped activity is
+rarely ticked because night attacks have nothing to stop, so an estimated 3
+mostly needs a triptan and 12h+. On the Dec 2026 history it gave 18 / 19 / 2.
+Once 15 attacks have both a logged value and an estimate, Patterns compares
+them; under 2 in 3 exact agreement puts a warning under the cycle grid. Do
+not backfill severity from memory.
+
+The cycle grid shades each day by its worst attack: three lightness steps of
+one ember (`C_SEV`, validated as an ordinal ramp against `--bg`), with the
+floor lifted so severity 1 stays clear of the empty cell. Unknown severity is
+an outline. The column counts underneath still count attack days.
+
+Build-up (`buildUp()`): do severity 1 onsets gather in the 3 days before a
+severity 3 onset? By attack: a mild attack still running when the bad one
+began is left out as the same episode. Severe days are held fixed and out of
+the pool; the statistic is the rate in the 3-day window minus the rate on all
+other days, and the mild onsets are shuffled among the non-severe days 2,000
+times, seeded. The combined window is the pre-specified headline; per-lag
+rows, and the same lags *after* as a clustering control, are description
+only. Below 10 severity-3 attacks it prints counts and no percentage. Note the
+shuffle treats days as exchangeable, so it does not by itself separate
+build-up from attacks simply clustering; the after-rows are there for that.
 
 ## Patterns: cycles
 
